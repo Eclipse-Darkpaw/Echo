@@ -684,7 +684,8 @@ class WebAdminServer:
                     href = module_path + item['path']
                     # a page's sub pages (a submission of the gallery) keep it marked
                     active_page = path == href or (bool(item['path']) and path.startswith(href + '/'))
-                    pages.append({'label': item['label'], 'href': href, 'active': active_page})
+                    pages.append({'label': item['label'], 'href': href, 'active': active_page,
+                                  'danger': bool(item.get('danger'))})
 
             # members land on their first page, the module root is for admins
             root = module_path if access == 'admin' else module_path + items[0]['path']

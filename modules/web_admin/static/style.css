@@ -486,6 +486,9 @@ a.crumb:hover { color: #102231; background: linear-gradient(180deg, #eef7fd, #cb
     box-shadow: inset 3px 0 0 var(--citrus-deep), inset 0 1px 0 rgba(255,255,255,.9);
 }
 
+.pane-link-danger, .pane-link-danger:hover, .pane-link-danger.active { color: #b3261e; }
+.pane-link-danger.active { background: #fdf0ed; border-color: #e6c3bb; box-shadow: inset 3px 0 0 #c9483c, inset 0 1px 0 rgba(255,255,255,.9); }
+
 .pane-note { margin: 2px 0 0; padding: 0 6px 0 14px; font-size: 12px; color: var(--ink-muted); }
 
 .pane-see-also { margin-top: 18px; padding-top: 10px; border-top: 1px solid #c6d7e7; }

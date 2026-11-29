@@ -1,0 +1,30 @@
+{% extends 'layout.html' %}
+{% from 'artfight/_page.html' import page_head %}
+{% block title %}Archive Artfight | {{ current_guild.name }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ plugin_static }}/artfight.css?v={{ asset_version }}">{% endblock %}
+{% block content %}
+{{ page_head('Archive Artfight', 'Start over with a clean slate in ' ~ current_guild.name) }}
+
+<section class="group">
+    <span class="group-title">Are you sure?</span>
+    <div class="group-body">
+        <p>Archiving saves this artfight to the archive and clears it from {{ current_guild.name }}, the next one starts from scratch. Use it when the artfight is over, or when you decide not to run it.</p>
+        <ul class="feature-list">
+            <li><strong>Cleared:</strong>
+                {% if data.start_date and data.end_date %}the dates ({{ data.start_date }} to {{ data.end_date }}), {% else %}the dates, {% endif %}
+                {{ team_count }} team{{ '' if team_count == 1 else 's' }} with {{ member_count }} member{{ '' if member_count == 1 else 's' }} and their {{ data.points_name }},
+                {{ submission_count }} submission{{ '' if submission_count == 1 else 's' }},
+                {{ data.prompts_set }} prompt{{ '' if data.prompts_set == 1 else 's' }} and {{ data.yaps_set }} yap{{ '' if data.yaps_set == 1 else 's' }},
+                the prompt time, the channels, the artfight role and the join message settings.</li>
+            <li><strong>Kept:</strong> the result message templates and the scoring rules.</li>
+            <li><strong>Not touched on Discord:</strong> messages that were posted and roles members already have stay as they are.</li>
+        </ul>
+    </div>
+</section>
+
+<form method="post" action="/guild/{{ guild_id }}/artfight/archive" class="command-bar">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <p class="command-note">This cannot be undone from the panel. The archived data is kept as a file on the bot's server.</p>
+    <button type="submit" class="btn btn-large btn-danger">Yes, archive Artfight</button>
+</form>
+{% endblock %}

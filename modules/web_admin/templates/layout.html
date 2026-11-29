@@ -56,7 +56,7 @@
                         {% if module.pages %}
                         <ul class="pane-links">
                             {% for page_link in module.pages %}
-                            <li><a class="pane-link{{ ' active' if page_link.active }}" href="{{ page_link.href }}"{% if page_link.active %} aria-current="page"{% endif %}>{{ page_link.label }}</a></li>
+                            <li><a class="pane-link{{ ' pane-link-danger' if page_link.danger }}{{ ' active' if page_link.active }}" href="{{ page_link.href }}"{% if page_link.active %} aria-current="page"{% endif %}>{{ page_link.label }}</a></li>
                             {% endfor %}
                         </ul>
                         {% elif not module.set_up %}

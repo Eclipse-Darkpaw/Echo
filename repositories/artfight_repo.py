@@ -740,15 +740,18 @@ class ArtfightRepo(JsonRepository):
 
     # Archiving
 
-    def archive_artfight(self, guild_id: int | str):
+    def archive_artfight(self, guild_id: int | str) -> str:
         """
-        Write the server's artfight data to the archive and clear it,
-        keeping the result message templates and the scoring rules.
+        Write the server's artfight data to the archive and start over
+        with a clean, still set up entry (no teams, prompts, dates,
+        channels or roles), keeping the result message templates and the
+        scoring rules. An earlier archive with the same name is never
+        overwritten.
 
         Last docstring edit: -FoxyHunter V5.2.0
         Last method edit: -FoxyHunter V5.2.0
         :param guild_id: The guild
-        :return: None
+        :return: The path of the archive file
         """
         artfight_start_date = self.get_start_date(guild_id)
         artfight_end_date = self.get_end_date(guild_id)
@@ -758,18 +761,27 @@ class ArtfightRepo(JsonRepository):
         else:
             archive_name = f'{artfight_start_date.isoformat()}_{artfight_end_date.isoformat()}'
 
-        archive_file_path = f'{Paths.artfight_archive_dir}/{str(guild_id)}/{archive_name}.json'
-        os.makedirs(os.path.dirname(archive_file_path), exist_ok=True)
+        archive_dir = f'{Paths.artfight_archive_dir}/{str(guild_id)}'
+        os.makedirs(archive_dir, exist_ok=True)
 
-        with open(archive_file_path, 'w', encoding="utf-8") as archive_file:
+        archive_file_path = f'{archive_dir}/{archive_name}.json'
+        suffix = 2
+        while os.path.exists(archive_file_path):
+            archive_file_path = f'{archive_dir}/{archive_name}_{suffix}.json'
+            suffix += 1
+
+        with open(archive_file_path, 'x', encoding="utf-8") as archive_file:
             # FileWatcher has no .get(), read through the repository lookup
             json.dump(self._get(str(guild_id)) or {}, archive_file, indent=4)
 
         # the result message templates and scoring rules are server preferences, not run data
+        fresh = {'teams': {}, 'prompts': {}}
         templates = self.get_message_templates(guild_id)
         scoring = self.get_scoring_rules(guild_id)
-        self._remove(str(guild_id))
         if templates:
-            self.set_message_templates(guild_id, templates)
+            fresh['message_templates'] = templates
         if scoring:
-            self.set_scoring_rules(guild_id, scoring)
+            fresh['scoring'] = scoring
+        self._set(str(guild_id), value=fresh)
+
+        return archive_file_path

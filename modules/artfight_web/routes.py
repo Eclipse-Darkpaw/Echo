@@ -52,6 +52,7 @@ NAV_ITEMS = [
     {'label': 'Submissions', 'path': '/submissions'},
     {'label': 'Scoring', 'path': '/scoring'},
     {'label': 'Results', 'path': '/results'},
+    {'label': 'Archive', 'path': '/archive', 'danger': True},
 ]
 
 MEMBER_NAV_ITEMS = [
@@ -2702,6 +2703,58 @@ def build_artfight_plugin(repo: ArtfightRepo, notify_config_changed: Callable[[i
                       f'guild {guild.id}: {team_name}/{user_raw} ' + ('points kept' if keep_points else f'-{removed} points'))
 
         return RedirectResponse(page(request, guild_id) + f'/teams#{_team_anchor(team_name)}', status_code=303)
+
+    # --- archive (back to a clean slate) ---
+
+    @router.get('/archive')
+    def archive(request: Request, guild_id: int):
+        redirect = needs_setup(request, guild_id)
+        if redirect:
+            return redirect
+
+        guild = current_guild(request)
+        team_tables = _team_tables(repo, real_guild_of(request), guild.id)
+        data = _guild_data(repo, guild.id)
+
+        return render(
+            request, 'archive.html', guild.id,
+            page_title=f'Archive Artfight | {guild.name}',
+            active_path='/archive',
+            data=data,
+            team_count=len(team_tables),
+            member_count=sum(team['member_count'] for team in team_tables),
+            submission_count=sum(member['submissions'] for team in team_tables for member in team['members']),
+        )
+
+    @router.post('/archive', dependencies=[Depends(require_csrf)])
+    async def archive_artfight(request: Request, guild_id: int):
+        """
+        Archive the server's artfight and start over: the data is written
+        to the archive folder, the server keeps an empty, set up artfight
+        with its result message templates and scoring rules.
+
+        Last docstring edit: -FoxyHunter V5.2.0
+        Last method edit: -FoxyHunter V5.2.0
+        """
+        blocked = blocked_mutation(request, guild_id)
+        if blocked:
+            return blocked
+
+        guild = current_guild(request)
+        user = get_session_user(request)
+
+        try:
+            archive_path = repo.archive_artfight(guild.id)
+        except OSError as exc:
+            flash(request, 'error', f'Archiving failed, nothing was changed: {exc}')
+            return RedirectResponse(page(request, guild_id) + '/archive', status_code=303)
+
+        audit_log('artfight.archive', user.id, user.username, f'guild {guild.id}: {archive_path}')
+        if notify:
+            notify(guild.id)
+        flash(request, 'ok', f'Artfight archived as {Path(archive_path).name}. '
+                             'Everything is cleared, pick a role, the channels and the dates for the next one.')
+        return RedirectResponse(page(request, guild_id) + '/config', status_code=303)
 
     return WebPlugin(
         name='Artfight',
