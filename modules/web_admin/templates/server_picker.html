@@ -1,0 +1,22 @@
+{% extends 'layout.html' %}
+{% block title %}Servers{% endblock %}
+{% block content %}
+<div class="login-scene">
+    <h1 class="sr-only">Pick a server to manage</h1>
+    <div class="login-tiles">
+        {% for server in servers %}
+        <a class="server-tile" href="/guild/{{ server.id }}">
+            {% if server.icon_url %}
+                <img class="server-icon" src="{{ server.icon_url }}" alt="">
+            {% else %}
+                <span class="server-mono hue-{{ server.hue }}">{{ server.monogram }}</span>
+            {% endif %}
+            <span class="server-name">{{ server.name }}</span>
+            {% if server.viewer %}<span class="server-role">Submissions</span>{% endif %}
+        </a>
+        {% endfor %}
+    </div>
+
+    {% if dev_mode %}<p class="login-note">Guardian dev mode: only guardians with a shared server can log in.</p>{% endif %}
+</div>
+{% endblock %}

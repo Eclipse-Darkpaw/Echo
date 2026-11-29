@@ -1,0 +1,17 @@
+{% extends 'layout.html' %}
+{% block title %}{{ error_title }}{% endblock %}
+{% block content %}
+<div class="task-dialog" role="alertdialog" aria-labelledby="dialog-instruction" aria-describedby="dialog-text">
+    <div class="dialog-titlebar"><span class="dialog-title">Echo Web Admin</span><span class="wc wc-close" aria-hidden="true"></span></div>
+    <div class="dialog-body">
+        <span class="dialog-icon icon-stop" aria-hidden="true"></span>
+        <div class="dialog-text">
+            <h1 class="dialog-instruction" id="dialog-instruction">{{ error_title }}</h1>
+            <p id="dialog-text">{{ error_message }}</p>
+        </div>
+    </div>
+    <div class="dialog-buttons">
+        <a class="btn" href="/">Back to the servers</a>
+    </div>
+</div>
+{% endblock %}

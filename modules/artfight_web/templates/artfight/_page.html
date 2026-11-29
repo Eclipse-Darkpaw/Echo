@@ -1,0 +1,31 @@
+{#
+    Shared page pieces for the artfight pages: the Control Panel style
+    page header (title, status line, optional clock gadget) and the
+    state icons used by the readiness lists.
+#}
+
+{% macro page_head(title, subtitle='', clock=False) %}
+<div class="page-head">
+    <div class="head-left">
+        <h1 class="page-title">{{ title }}</h1>
+        {% if subtitle %}<p class="subtitle">{{ subtitle }}</p>{% endif %}
+    </div>
+    {% if clock %}
+    <div class="clock" data-clock>
+        <div class="clock-face">
+            <span class="clock-tick t12"></span><span class="clock-tick t3"></span>
+            <span class="clock-tick t6"></span><span class="clock-tick t9"></span>
+            <div class="clock-hand clock-h"></div>
+            <div class="clock-hand clock-m"></div>
+            <div class="clock-hand clock-s"></div>
+            <div class="clock-pin"></div>
+        </div>
+        <div class="clock-caption" data-clock-self>Your time</div>
+    </div>
+    {% endif %}
+</div>
+{% endmacro %}
+
+{% macro state_icon(level, small=False) -%}
+<span class="state-icon state-{{ level }}{{ ' sm' if small }}" aria-hidden="true"></span>
+{%- endmacro %}

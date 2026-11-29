@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 28" width="32" height="28">
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f7a88e"/>
+      <stop offset=".48" stop-color="#e0532f"/>
+      <stop offset=".52" stop-color="#c63b1c"/>
+      <stop offset="1" stop-color="#e2683f"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".75"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity=".08"/>
+    </linearGradient>
+  </defs>
+  <rect x=".75" y=".75" width="30.5" height="26.5" rx="4" fill="url(#body)" stroke="#6e1a08" stroke-width="1.5"/>
+  <rect x="2.5" y="2.2" width="27" height="11" rx="3" fill="url(#gloss)"/>
+  <g fill="none" stroke="#5c1406" stroke-opacity=".45" stroke-width="3.4" stroke-linecap="round" transform="translate(0 .8)">
+    <path d="M11.4 9.6 A6.6 6.6 0 1 0 20.6 9.6"/>
+    <path d="M16 6.4 V13.4"/>
+  </g>
+  <g fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round">
+    <path d="M11.4 9.6 A6.6 6.6 0 1 0 20.6 9.6"/>
+    <path d="M16 6.4 V13.4"/>
+  </g>
+</svg>

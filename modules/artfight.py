@@ -7,35 +7,66 @@ import time
 from dataclasses import dataclass
 from discord import app_commands
 from modules.artfight_ui import (
-    artfight_configuration_embed,
-    build_daily_status_embed,
     build_fancy_leaderboard_embed,
     build_final_scores_message,
-    build_join_embed,
+    build_join_message,
     build_prompt_embed,
-    build_scores_message,
+    build_scores_messages,
     build_submission_embed,
     build_unregistered_members_embed,
     build_warning_message,
     build_yap_with_ping,
-    calculate_score,
-    ConfigurationView,
+    FOOTER_SEPARATOR,
+    footer_with_score,
     get_user_team,
+    join_member,
+    join_phase,
     JoinArtfightView,
-    JoinArtfightDisabledView,
-    split_score_for_collab,
-    SubmissionData,
+    JoinButton,
+    limits,
+    registered_team,
+    scoring,
     SubmissionFlowView,
     UnregisteredMembersView,
     update_join_message_for_end
 )
 from base_bot import EchoBot
-from config import MAX_DISCORD_MESSAGE_LEN, Paths
 from discord.ext import commands, tasks
 from random import randint
 from repositories import ArtfightRepo
 from typing import Optional
-from util import read_line, get_current_artfight_day
+from util import get_current_artfight_day
+
+
+class WebActions:
+    """
+    What the web panel may ask the bot to do on Discord. The panel runs in
+    its own thread, so every action is handed to the bot's event loop and
+    returns a concurrent future the web route awaits.
+
+    Last docstring edit: -FoxyHunter V5.2.0
+    Last method edit: -FoxyHunter V5.2.0
+    """
+    def __init__(self, cog: 'Artfight'):
+        self.cog = cog
+
+    def _run(self, coroutine):
+        return asyncio.run_coroutine_threadsafe(coroutine, self.cog.bot.loop)
+
+    def post_join_message(self, guild_id: int, channel_id: int):
+        return self._run(self.cog.post_join_message(guild_id, channel_id))
+
+    def remove_roles(self, guild_id: int, user_ids: list[int], team_role_id: int | None):
+        return self._run(self.cog.remove_artfight_roles(guild_id, user_ids, team_role_id))
+
+    def update_submission(self, guild_id: int, sid: int):
+        return self._run(self.cog.update_submission_posts(guild_id, sid))
+
+    def delete_submission(self, guild_id: int, posts: list[dict]):
+        return self._run(self.cog.delete_submission_posts(guild_id, posts))
+
+    def refresh_images(self, urls: list[str]):
+        return self._run(self.cog.refresh_image_urls(urls))
 
 
 @dataclass
@@ -69,6 +100,9 @@ class Artfight(commands.GroupCog, name="artfight"):
         
         # Track if artfight end was already handled for each guild
         self._artfight_end_handled: dict[int, bool] = {}
+
+        # Web admin panel (started in cog_load when configured)
+        self._web_admin = None
 
         self.bot.logger.info(f'✔ Artfight cog loaded')
 
@@ -105,15 +139,57 @@ class Artfight(commands.GroupCog, name="artfight"):
 
     async def cog_load(self):
         """Called when the cog is loaded. Starts the daily artfight check task and registers persistent views."""
-        # Register persistent view for the join button
+        # Register persistent join buttons view
         self.bot.add_view(self._join_view)
+        self.bot.add_dynamic_items(JoinButton)
         self.daily_artfight_check.start()
+        self._start_web_admin()
 
     async def cog_unload(self):
         """Called when the cog is unloaded. Stops all tasks."""
         self.daily_artfight_check.cancel()
         if self.prompt_minute_check.is_running():
             self.prompt_minute_check.cancel()
+        if self._web_admin is not None:
+            self._web_admin.stop()
+            self._web_admin = None
+
+    def _start_web_admin(self):
+        """
+        Start the web admin panel and register the artfight plugin.
+        Imports stay lazy so bots without the web dependencies keep running,
+        and a disabled or failing panel never blocks the cog.
+
+        Last docstring edit: -FoxyHunter V5.2.0
+        Last method edit: -FoxyHunter V5.2.0
+        :return: None
+        """
+        try:
+            from modules.web_admin import WebAdminServer, WebAdminSettings
+            from modules.artfight_web import build_artfight_plugin
+        except ImportError as e:
+            self.bot.logger.warning(f'Web admin dependencies unavailable, panel not started: {e}')
+            return
+
+        try:
+            settings = WebAdminSettings.load(self.bot.config.is_test_bot)
+            if not settings.enabled:
+                self.bot.logger.info(f'Web admin panel disabled: {settings.disabled_reason}')
+                return
+
+            def notify_config_changed(guild_id: int):
+                """Wake the cog's scheduler after a web side configuration change."""
+                asyncio.run_coroutine_threadsafe(
+                    self.on_artfight_configuration_changed(guild_id),
+                    self.bot.loop
+                )
+
+            self._web_admin = WebAdminServer(self.bot, settings)
+            self._web_admin.register(build_artfight_plugin(self.artfight_repo, notify_config_changed, WebActions(self)))
+            self._web_admin.start()
+        except Exception as e:
+            self._web_admin = None
+            self.bot.logger.error(f'Failed to start the web admin panel, artfight continues without it: {e}')
 
     @tasks.loop(hours=24)
     async def daily_artfight_check(self):
@@ -204,14 +280,260 @@ class Artfight(commands.GroupCog, name="artfight"):
         Should be called when artfight configuration is changed for a guild.
         Re-evaluates whether the minute loop should be running and updates scheduled times.
         
-        Last docstring edit: -FoxyHunter V4.4.0
-        Last method edit: -FoxyHunter V4.4.0
+        Last docstring edit: -FoxyHunter V5.2.0
+        Last method edit: -FoxyHunter V5.2.0
         
         :param guild_id: The guild whose configuration changed
         """
         self.bot.logger.debug(f'Artfight configuration changed for guild {guild_id}, re-evaluating activity')
+        start_date = self.artfight_repo.get_start_date(guild_id)
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        self._artfight_end_handled.pop(guild_id, None)
+        if start_date is None or start_date >= today:
+            # a run that has not started yet: day 1 syncs members again
+            for state in (self._initial_sync_done, self._post_buffer_sync_done, self._artfight_start_time, self._minute_counter):
+                state.pop(guild_id, None)
         self._update_scheduled_times_for_guild(guild_id)
         await self._evaluate_artfight_activity()
+
+    async def remove_artfight_roles(self, guild_id: int, user_ids: list[int], team_role_id: int | None) -> dict:
+        """
+        Take the team role and the artfight role from members who are no
+        longer in the artfight (removed on the web panel, alone or with
+        their team).
+
+        Last docstring edit: -FoxyHunter V5.2.0
+        Last method edit: -FoxyHunter V5.2.0
+
+        :param guild_id: The guild
+        :param user_ids: The members
+        :param team_role_id: Their team's role
+        :return: {'removed', 'failed', 'missing'} member counts
+        """
+        guild = self.bot.get_guild(guild_id)
+        result = {'removed': 0, 'failed': 0, 'missing': 0}
+        if guild is None:
+            result['failed'] = len(user_ids)
+            return result
+        artfight_role_id = self.artfight_repo.get_artfight_role(guild_id)
+        roles = [role for role in (guild.get_role(team_role_id) if team_role_id else None,
+                                   guild.get_role(artfight_role_id) if artfight_role_id else None) if role is not None]
+        for user_id in user_ids:
+            member = guild.get_member(int(user_id))
+            if member is None:
+                result['missing'] += 1
+                continue
+            held = [role for role in roles if role in member.roles]
+            if not held:
+                continue
+            try:
+                await member.remove_roles(*held, reason='Removed from artfight on the web panel')
+                result['removed'] += 1
+            except discord.HTTPException as e:
+                result['failed'] += 1
+                self.bot.logger.warning(f'Could not remove artfight roles from {user_id} in guild {guild_id}: {e}')
+        return result
+
+    async def update_submission_posts(self, guild_id: int, sid: int) -> dict:
+        """
+        Show a submission's points as they are now on its post and its
+        thread copy (after a change on the web panel).
+
+        Last docstring edit: -FoxyHunter V5.2.0
+        Last method edit: -FoxyHunter V5.2.0
+
+        :param guild_id: The guild
+        :param sid: The submission id
+        :return: {'edited', 'failed'} counts
+        """
+        guild = self.bot.get_guild(guild_id)
+        entries = [entry for _, _, _, entry in self.artfight_repo.iter_submission_entries(guild_id) if entry.get('sid') == sid]
+        result = {'edited': 0, 'failed': 0}
+        if guild is None or not entries:
+            return result
+        total = sum(int(entry.get('points', 0) or 0) for entry in entries)
+        posts = entries[0].get('posts') or {}
+        points_name = self.artfight_repo.get_points_name(guild_id)
+        targets = [(posts.get('channel_id'), posts.get('message_id')), (posts.get('thread_id'), posts.get('thread_message_id'))]
+        for channel_id, message_id in targets:
+            if not channel_id or not message_id:
+                continue
+            channel = guild.get_channel_or_thread(channel_id)
+            try:
+                if channel is None:
+                    channel = await guild.fetch_channel(channel_id)
+                message = await channel.fetch_message(message_id)
+                if not message.embeds:
+                    continue
+                embed = message.embeds[0]
+                score_field = False
+                for index, field in enumerate(embed.fields):
+                    if field.name == 'Score':       # posts from before the score moved to the footer
+                        embed.set_field_at(index, name='Score', value=f'**{total}** {points_name}', inline=field.inline)
+                        score_field = True
+                footer = embed.footer.text or ''
+                if not score_field:
+                    footer = footer_with_score(footer, total, points_name)
+                if 'changed by an admin' not in footer:
+                    footer = f'{footer}{FOOTER_SEPARATOR}Points changed by an admin' if footer else 'Points changed by an admin'
+                embed.set_footer(text=footer)
+                await message.edit(embed=limits.embed(embed))
+                result['edited'] += 1
+            except (discord.HTTPException, AttributeError) as e:
+                result['failed'] += 1
+                self.bot.logger.warning(f'Could not update submission #{sid} in guild {guild_id}: {e}')
+        return result
+
+    async def delete_submission_posts(self, guild_id: int, posts: list[dict]) -> dict:
+        """
+        Delete a removed submission's post and thread copy.
+
+        Last docstring edit: -FoxyHunter V5.2.0
+        Last method edit: -FoxyHunter V5.2.0
+
+        :param guild_id: The guild
+        :param posts: The stored posts ({'channel_id', 'message_id', 'thread_id', 'thread_message_id'})
+        :return: {'deleted', 'failed'} counts
+        """
+        guild = self.bot.get_guild(guild_id)
+        result = {'deleted': 0, 'failed': 0}
+        if guild is None:
+            return result
+        seen = set()
+        for post in posts:
+            for channel_id, message_id in ((post.get('channel_id'), post.get('message_id')), (post.get('thread_id'), post.get('thread_message_id'))):
+                if not channel_id or not message_id or message_id in seen:
+                    continue
+                seen.add(message_id)
+                try:
+                    channel = guild.get_channel_or_thread(channel_id) or await guild.fetch_channel(channel_id)
+                    await (await channel.fetch_message(message_id)).delete()
+                    result['deleted'] += 1
+                except discord.NotFound:
+                    pass
+                except (discord.HTTPException, AttributeError) as e:
+                    result['failed'] += 1
+                    self.bot.logger.warning(f'Could not delete a submission post in guild {guild_id}: {e}')
+        return result
+
+    async def refresh_image_urls(self, urls: list[str]) -> dict:
+        """
+        Fresh links for Discord images. Attachment links are signed and
+        expire after about a day; Discord renews them on request. Nothing
+        is downloaded, the panel shows the images straight from Discord.
+
+        Last docstring edit: -FoxyHunter V5.2.0
+        Last method edit: -FoxyHunter V5.2.0
+
+        :param urls: Stored attachment links
+        :return: {stored link: fresh link}
+        """
+        from discord.http import Route
+        fresh = {}
+        wanted = [url for url in dict.fromkeys(urls) if 'discordapp' in url]
+        for start in range(0, len(wanted), 50):
+            batch = wanted[start:start + 50]
+            try:
+                data = await self.bot.http.request(Route('POST', '/attachments/refresh-urls'), json={'attachment_urls': batch})
+            except discord.HTTPException as e:
+                self.bot.logger.warning(f'Could not refresh image links: {e}')
+                continue
+            for item in (data or {}).get('refreshed_urls', []):
+                if item.get('original') and item.get('refreshed'):
+                    fresh[item['original']] = item['refreshed']
+        return fresh
+
+    async def update_join_message(self, guild: discord.Guild, force: bool = False) -> bool:
+        """
+        Put the join message on its current phase (team buttons before the
+        start, a random team button after it, closed from the closing day,
+        ended at the final results). Edits only when the phase changed.
+
+        Last docstring edit: -FoxyHunter V5.2.0
+        Last method edit: -FoxyHunter V5.2.0
+
+        :param guild: The guild
+        :param force: Edit even when the phase did not change
+        :return: True when the message was edited
+        """
+        phase = join_phase(self.artfight_repo, guild.id)
+        settings = self.artfight_repo.get_join_settings(guild.id)
+        stored = self.artfight_repo.get_join_message(guild.id)
+        if phase is None or stored is None or (phase == settings['phase'] and not force):
+            return False
+        channel = guild.get_channel(stored[0])
+        if channel is None:
+            self.artfight_repo.clear_join_message(guild.id)
+            return False
+        try:
+            message = await channel.fetch_message(stored[1])
+        except discord.NotFound:
+            self.artfight_repo.clear_join_message(guild.id)
+            return False
+        except discord.HTTPException:
+            return False
+        embed, view, phase = build_join_message(self.artfight_repo, guild, phase)
+        try:
+            await message.edit(embed=embed, view=view)
+        except discord.HTTPException as e:
+            self.bot.logger.error(f'Could not update the join message in guild {guild.id}: {e}')
+            return False
+        self.artfight_repo.set_join_settings(guild.id, phase=phase)
+        self.bot.logger.info(f'Join message in guild {guild.id} is now on phase {phase}')
+        return True
+
+    async def post_join_message(self, guild_id: int, channel_id: int) -> str:
+        """
+        Post the join message for its current phase, or update it when it
+        already lives in that channel. A join message in another channel is
+        removed.
+
+        Last docstring edit: -FoxyHunter V5.2.0
+        Last method edit: -FoxyHunter V5.2.0
+
+        :param guild_id: The guild
+        :param channel_id: The channel to post in
+        :return: 'posted' or 'updated'
+        :raise RuntimeError: With a reason in words when Discord refuses
+        """
+        guild = self.bot.get_guild(guild_id)
+        channel = guild.get_channel(channel_id) if guild else None
+        if channel is None:
+            raise RuntimeError('That channel does not exist anymore')
+
+        embed, view, phase = build_join_message(self.artfight_repo, guild)
+
+        existing = self.artfight_repo.get_join_message(guild_id)
+        if existing is not None:
+            old_channel = guild.get_channel(existing[0])
+            old_message = None
+            if old_channel is not None:
+                try:
+                    old_message = await old_channel.fetch_message(existing[1])
+                except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                    old_message = None
+            if old_message is not None and existing[0] == channel_id:
+                try:
+                    await old_message.edit(embed=embed, view=view)
+                    self.artfight_repo.set_join_settings(guild_id, phase=phase)
+                    return 'updated'
+                except discord.HTTPException as e:
+                    raise RuntimeError(f'Discord refused the edit: {e}')
+            if old_message is not None:
+                try:
+                    await old_message.delete()
+                except (discord.Forbidden, discord.HTTPException):
+                    pass
+
+        try:
+            sent = await channel.send(embed=embed, view=view)
+        except discord.Forbidden:
+            raise RuntimeError(f'Bot is not allowed to post in #{channel.name}')
+        except discord.HTTPException as e:
+            raise RuntimeError(f'Discord refused the message: {e}')
+        self.artfight_repo.set_join_message(guild_id, channel.id, sent.id)
+        self.artfight_repo.set_join_settings(guild_id, phase=phase)
+        return 'posted'
 
     @tasks.loop(minutes=1)
     async def prompt_minute_check(self):
@@ -263,8 +585,8 @@ class Artfight(commands.GroupCog, name="artfight"):
         :param now_utc: Current UTC datetime
         :param current_date_utc: Current UTC date
         """
-        # Check if artfight has ended and update the join message
-        await self._check_and_handle_artfight_end(guild, current_date_utc)
+        # Keep the join message on the right phase (team choice, random team, closed, ended)
+        await self.update_join_message(guild)
         
         # Send daily messages (warning, scores, prompt)
         await self._check_and_send_daily_messages(guild, now_utc, current_date_utc)
@@ -375,6 +697,11 @@ class Artfight(commands.GroupCog, name="artfight"):
                 if not self.artfight_repo.has_sent_message(guild.id, artfight_day, 'prompt'):
                     await self._send_prompt_message(prompts_channel, guild, artfight_day, artfight_role_id)
                     self.artfight_repo.mark_message_sent(guild.id, artfight_day, 'prompt')
+                    if artfight_day == 2:
+                        # the members who joined on day 1, for the hall of fame
+                        members = sum(len(self.artfight_repo.get_team_members(guild.id, team) or {})
+                                      for team in self.artfight_repo.get_teams(guild.id))
+                        self.artfight_repo.set_member_count(guild.id, 'first_day', members)
             
             # Day 1: trigger member sync (only once per day, use prompt as trigger since it's last)
             if is_day_one and not self._initial_sync_done.get(guild.id, False):
@@ -395,7 +722,11 @@ class Artfight(commands.GroupCog, name="artfight"):
         is_last_day: bool = False
     ):
         try:
-            message = build_warning_message(artfight_role_id, prompt_datetime, is_last_day)
+            rules = scoring.rules_for(self.artfight_repo, channel.guild.id)
+            message = build_warning_message(
+                artfight_role_id, prompt_datetime, is_last_day,
+                rules['grace_minutes'], rules['grace_multiplier']
+            )
             await channel.send(message)
             self.bot.logger.info(f'Sent warning message in guild {channel.guild.id}')
         except discord.HTTPException as e:
@@ -408,8 +739,8 @@ class Artfight(commands.GroupCog, name="artfight"):
         artfight_role_id: int | None
     ):
         try:
-            message = build_scores_message(self.artfight_repo, guild_id, artfight_role_id)
-            await channel.send(message)
+            for message in build_scores_messages(self.artfight_repo, guild_id, artfight_role_id):
+                await channel.send(message)
             self.bot.logger.info(f'Sent scores message in guild {guild_id}')
         except discord.HTTPException as e:
             self.bot.logger.error(f'Failed to send scores message: {e}')
@@ -662,96 +993,6 @@ class Artfight(commands.GroupCog, name="artfight"):
         except discord.HTTPException as e:
             self.bot.logger.error(f'Failed to send unregistered members warning for guild {guild.id}: {e}')
 
-    @commands.hybrid_command(brief="Configure artfight settings")
-    @commands.guild_only()
-    async def configuration(self, ctx: commands.Context):
-        """
-        Configure the artfight settings.
-        At runtime alterations are possible, caution is advised!
-        Note: These changes will persist immediately, if you wish to archive the current configuration before overwriting, use /artfight archive
-
-        Last docstring edit: -FoxyHunter V4.4.0
-        Last method edit: -FoxyHunter V4.4.0
-
-        :param ctx: The context calling the command
-        :return: None
-        """
-        message = await ctx.reply(content='Loading configuration...')
-        while not self.artfight_repo.ensure_guild_entry(ctx.guild.id):
-            message.edit(content='Preparing data structure...')
-            time.sleep(0.2)
-
-        view = ConfigurationView(self.bot, self.artfight_repo, ctx.guild.id)
-        embed = artfight_configuration_embed(self.artfight_repo, ctx.guild.id)
-        await message.edit(content=None, embed=embed, view=view)
-        view.message = message
-
-    @commands.hybrid_command(name="set_join_button", brief="Create a persistent join button for artfight")
-    @commands.guild_only()
-    @commands.has_permissions(manage_roles=True)
-    async def set_join_button(self, ctx: commands.Context, channel: discord.TextChannel, *, message: str):
-        """
-        Creates an embed with a persistent 'Join Artfight!' button.
-        
-        Before artfight starts: Users can choose their team.
-        After artfight starts: Users are auto-assigned to the balanced team.
-        When artfight ends: The button is disabled.
-        
-        Requirements:
-        - At least one team must be configured
-        - Artfight role must be configured (optional but recommended)
-        
-        Last docstring edit: -FoxyHunter V4.4.0
-        Last method edit: -FoxyHunter V4.4.0
-        
-        :param ctx: The command context
-        :param channel: The channel to post the join message in
-        :param message: The custom message to display in the embed
-        """
-        await ctx.defer()
-
-        # Validate configuration
-        teams = self.artfight_repo.get_teams(ctx.guild.id)
-        if not teams:
-            await ctx.reply('❌ No teams are configured. Please configure at least one team first using `/artfight configuration`.')
-            return
-
-        start_date = self.artfight_repo.get_start_date(ctx.guild.id)
-        end_date = self.artfight_repo.get_end_date(ctx.guild.id)
-        if start_date is None or end_date is None:
-            await ctx.reply('❌ Artfight dates are not configured. Please set start and end dates first using `/artfight configuration`.')
-            return
-
-        artfight_role = self.artfight_repo.get_artfight_role(ctx.guild.id)
-        if artfight_role is None:
-            await ctx.reply('⚠️ Warning: Artfight role is not configured. Users will only receive team roles. You can set this in `/artfight configuration`.')
-
-        # Check if artfight is already over
-        current_date_utc = datetime.datetime.now(datetime.timezone.utc).date()
-        artfight_over = current_date_utc > end_date
-
-        # Build and send the embed
-        embed = build_join_embed(message, artfight_over=artfight_over)
-        
-        if artfight_over:
-            view = JoinArtfightDisabledView()
-        else:
-            view = self._join_view
-
-        try:
-            sent_message = await channel.send(embed=embed, view=view)
-        except discord.Forbidden:
-            await ctx.reply(f'❌ I don\'t have permission to send messages in {channel.mention}.')
-            return
-        except discord.HTTPException as e:
-            await ctx.reply(f'❌ Failed to send message: {e}')
-            return
-
-        # Store the message ID for persistence
-        self.artfight_repo.set_join_message(ctx.guild.id, channel.id, sent_message.id)
-
-        await ctx.reply(f'✅ Join button created in {channel.mention}!')
-
     @commands.hybrid_command(brief="Join an ongoing artfight, your team is picked for you")
     @commands.guild_only()
     async def join(self, ctx: commands.Context):
@@ -759,10 +1000,11 @@ class Artfight(commands.GroupCog, name="artfight"):
         Joins a user to an Artfight team. The bot automatically assigns
         the user to the team with the least members. If teams are equal
         in size, it picks the team with the least points. If still equal,
-        it picks randomly.
+        it picks randomly. Follows the join message: closed from the
+        closing day.
         
-        Last docstring edit: -FoxyHunter V4.5.0
-        Last method edit: -FoxyHunter V4.5.0
+        Last docstring edit: -FoxyHunter V5.2.0
+        Last method edit: -FoxyHunter V5.2.0
         
         :param ctx: The command context
         """
@@ -770,116 +1012,25 @@ class Artfight(commands.GroupCog, name="artfight"):
         # max response time before discord sees the interaction or slash command as failed.
         await ctx.defer()
 
-        current_date_utc = datetime.datetime.now(datetime.timezone.utc).date()
-        start_date = self.artfight_repo.get_start_date(ctx.guild.id)
-        end_date = self.artfight_repo.get_end_date(ctx.guild.id)
-
-        if start_date is None or end_date is None:
+        phase = join_phase(self.artfight_repo, ctx.guild.id)
+        if phase is None:
             await ctx.reply('Artfight is not scheduled for this server.')
             return
-
-        if current_date_utc > end_date:
+        if phase == 'ended':
             await ctx.reply('Artfight has already ended.')
             return
-
-        # Get configured teams
-        teams = self.artfight_repo.get_teams(ctx.guild.id)
-        if not teams:
+        if phase == 'closed':
+            await ctx.reply('Joining is closed, you can no longer join a team.')
+            return
+        if not self.artfight_repo.get_teams(ctx.guild.id):
             await ctx.reply('Artfight teams are not configured yet.')
             return
-
-        # Check if user is already on a team (using internal data)
-        for team_name in teams.keys():
-            if self.artfight_repo.get_team_member(ctx.guild.id, team_name, ctx.author.id) is not None:
-                await ctx.reply('You are already on a team!')
-                return
-
-        # Build team data for comparison using internal data
-        team_data = []
-        for team_name, role_id in teams.items():
-            role = ctx.guild.get_role(role_id)
-            if role is None:
-                self.bot.logger.warning(f'Could not find role {role_id} for team {team_name} in guild {ctx.guild.id}')
-                continue
-            
-            team_members = self.artfight_repo.get_team_members(ctx.guild.id, team_name) or {}
-            member_count = len(team_members)
-            team_data.append({
-                'name': team_name,
-                'role': role,
-                'member_count': member_count
-            })
-
-        if not team_data:
-            # Find guardians who are in this guild
-            guardian_mentions = []
-            for guardian_id in self.bot.config.guardians:
-                member = ctx.guild.get_member(int(guardian_id))
-                if member:
-                    guardian_mentions.append(member.mention)
-            
-            contact = ', '.join(guardian_mentions) if guardian_mentions else 'a moderator'
-            await ctx.reply(f'Could not find any of the configured team data. Please contact {contact}.')
+        if registered_team(self.artfight_repo, ctx.guild.id, ctx.author.id) is not None:
+            await ctx.reply('You are already on a team!')
             return
 
-        team_data.sort(key=lambda t: t['member_count'])
-        min_member_count = team_data[0]['member_count']
-        all_teams_tied = all(t['member_count'] == min_member_count for t in team_data)
-
-        if not all_teams_tied:
-            selected_team = team_data[0]
-        else:
-            # Fallback to scores
-            for team in team_data:
-                team['score'] = self.artfight_repo.get_team_score(ctx.guild.id, team['name']) or 0
-            
-            team_data.sort(key=lambda t: t['score'])
-            min_score = team_data[0]['score']
-            all_scores_tied = all(t['score'] == min_score for t in team_data)
-            
-            if not all_scores_tied:
-                selected_team = team_data[0]
-            else:
-                # Fallback to random
-                selected_team = team_data[randint(0, len(team_data) - 1)]
-
-        # Get artfight role (optional but recommended)
-        artfight_role_id = self.artfight_repo.get_artfight_role(ctx.guild.id)
-        artfight_role = ctx.guild.get_role(artfight_role_id) if artfight_role_id else None
-
-        # First, try to register the member in the repository
-        try:
-            self.artfight_repo.add_team_member(ctx.guild.id, selected_team['name'], ctx.author.id)
-        except Exception as e:
-            self.bot.logger.error(f'Failed to register member {ctx.author.id} in artfight data: {e}')
-            await ctx.reply('Failed to register you in the artfight data. Please try again later.')
-            return
-
-        # Data saved successfully, now assign the roles
-        roles_to_add = [selected_team['role']]
-        if artfight_role:
-            roles_to_add.append(artfight_role)
-
-        try:
-            await ctx.author.add_roles(*roles_to_add)
-        except discord.Forbidden:
-            # Role assignment failed - rollback the data
-            try:
-                self.artfight_repo.remove_team_member(ctx.guild.id, selected_team['name'], ctx.author.id)
-            except Exception:
-                self.bot.logger.error(f'Failed to rollback member {ctx.author.id} after role assignment failure')
-            await ctx.reply('I don\'t have permission to assign roles.')
-            return
-        except discord.HTTPException as e:
-            # Role assignment failed - rollback the data
-            try:
-                self.artfight_repo.remove_team_member(ctx.guild.id, selected_team['name'], ctx.author.id)
-            except Exception:
-                self.bot.logger.error(f'Failed to rollback member {ctx.author.id} after role assignment failure')
-            await ctx.reply(f'Failed to assign role: {e}')
-            return
-
-        await ctx.reply(f'Welcome to the fight! You have been assigned to **{selected_team["role"].name}**!')
+        joined, text = await join_member(self.artfight_repo, ctx.guild, ctx.author)
+        await ctx.reply(text)
 
     async def _get_prompt_choices(self, guild_id: int) -> list[app_commands.Choice[int]]:
         """
@@ -889,7 +1040,7 @@ class Artfight(commands.GroupCog, name="artfight"):
         Includes a "No Prompt" option for unrelated art submissions.
         
         Last docstring edit: -FoxyHunter V4.5.0
-        Last method edit: -FoxyHunter V4.5.0
+        Last method edit: -FoxyHunter V5.2.0
         """
         start_date = self.artfight_repo.get_start_date(guild_id)
         if start_date is None:
@@ -901,12 +1052,9 @@ class Artfight(commands.GroupCog, name="artfight"):
         # Calculate current day based on when prompts drop, not calendar date
         current_day = get_current_artfight_day(start_date, prompt_time, now_utc)
         
-        # Check if within grace period (first 15 min after prompt hour)
-        is_within_grace = False
-        if prompt_time:
-            prompt_datetime = datetime.datetime.combine(now_utc.date(), prompt_time, tzinfo=datetime.timezone.utc)
-            time_since_prompt = (now_utc - prompt_datetime).total_seconds() / 60
-            is_within_grace = 0 <= time_since_prompt <= 15
+        rules = scoring.rules_for(self.artfight_repo, guild_id)
+        is_within_grace = scoring.within_grace(rules, prompt_time, now_utc)
+        late_note = '(Late)' if rules['late_multiplier'] == 0 else f"(Late, {scoring.percent(rules['late_multiplier'])})"
         
         prompts = self.artfight_repo.get_prompts(guild_id) or {}
         choices = []
@@ -921,17 +1069,20 @@ class Artfight(commands.GroupCog, name="artfight"):
             if day == current_day:
                 label = f"(Current) Day {day}: {display_prompt}"
             elif day == current_day - 1 and is_within_grace:
-                label = f"(Grace Period) Day {day}: {display_prompt}"
+                label = f"(Grace Period, {scoring.percent(rules['grace_multiplier'])}) Day {day}: {display_prompt}"
             else:
-                label = f"(Late) Day {day}: {display_prompt}"
+                label = f"{late_note} Day {day}: {display_prompt}"
             
             # Discord choice names limited to 100 chars
             choices.append(app_commands.Choice(name=label[:100], value=day))
         
-        # Add "No Prompt" option at the end for unrelated art (value 0)
-        choices.append(app_commands.Choice(name="(No Points) Unrelated art - not for any prompt", value=0))
+        # Add "No Prompt" option for unrelated art (value 0), kept inside Discord's 25 choices
+        unrelated = rules['unrelated_multiplier']
+        unrelated_note = '(No Points)' if unrelated == 0 else f'({scoring.percent(unrelated)} points)'
+        choices = choices[:24]
+        choices.append(app_commands.Choice(name=f"{unrelated_note} Unrelated art - not for any prompt", value=0))
         
-        return choices[:25]  # Discord limit
+        return choices
 
     @commands.hybrid_command(brief="Submit artwork to artfight")
     @commands.guild_only()
@@ -946,7 +1097,7 @@ class Artfight(commands.GroupCog, name="artfight"):
         and providing details about your submission.
         
         Last docstring edit: -FoxyHunter V4.5.0
-        Last method edit: -FoxyHunter V4.5.0
+        Last method edit: -FoxyHunter V5.2.0
         
         :param ctx: The command context
         :param prompt_day: Which prompt day this submission is for (defaults to current)
@@ -958,13 +1109,13 @@ class Artfight(commands.GroupCog, name="artfight"):
         end_date = self.artfight_repo.get_end_date(ctx.guild.id)
         
         if start_date is None or end_date is None:
-            await ctx.reply("❌ Artfight is not configured for this server.", ephemeral=True)
+            await ctx.reply("Artfight is not configured for this server.", ephemeral=True)
             return
         
         current_date_utc = datetime.datetime.now(datetime.timezone.utc).date()
         
         if not (start_date <= current_date_utc <= end_date):
-            await ctx.reply("❌ Artfight is not currently running.", ephemeral=True)
+            await ctx.reply("Artfight is not currently running.", ephemeral=True)
             return
         
         # Calculate current artfight day (based on when prompts drop, not calendar date)
@@ -975,7 +1126,7 @@ class Artfight(commands.GroupCog, name="artfight"):
         if prompt_day is not None:
             if prompt_day < 0 or prompt_day > current_day:
                 await ctx.reply(
-                    f"❌ Invalid prompt day. Must be between 0 and {current_day} (current day).",
+                    f"Invalid prompt day. Must be between 0 and {current_day} (current day).",
                     ephemeral=True
                 )
                 return
@@ -986,7 +1137,7 @@ class Artfight(commands.GroupCog, name="artfight"):
         submitter_team = get_user_team(self.artfight_repo, ctx.guild.id, ctx.author.id)
         if submitter_team is None:
             await ctx.reply(
-                "❌ You must be on a team to submit. Use the join button or `/artfight join` first.",
+                "You must be on a team to submit. Use the join button or `/artfight join` first.",
                 ephemeral=True
             )
             return
@@ -995,7 +1146,7 @@ class Artfight(commands.GroupCog, name="artfight"):
         submissions_channel_id = self.artfight_repo.get_submissions_channel(ctx.guild.id)
         if submissions_channel_id is None:
             await ctx.reply(
-                "❌ Submissions channel is not configured. Please contact an admin.",
+                "Submissions channel is not configured. Please contact an admin.",
                 ephemeral=True
             )
             return
@@ -1003,24 +1154,37 @@ class Artfight(commands.GroupCog, name="artfight"):
         submissions_channel = ctx.guild.get_channel(submissions_channel_id)
         if submissions_channel is None:
             await ctx.reply(
-                "❌ Could not find the submissions channel. Please contact an admin.",
+                "Could not find the submissions channel. Please contact an admin.",
                 ephemeral=True
             )
             return
         
-        # Determine submission status for display
-        if prompt_day == 0:
-            prompt_status = "(No Points - Unrelated Art)"
-        elif prompt_day < current_day:
-            prompt_status = "(Late)"
+        # Determine submission status for display (the server's scoring rules)
+        rules = scoring.rules_for(self.artfight_repo, ctx.guild.id)
+        kind = scoring.prompt_kind(prompt_day, current_day, scoring.within_grace(rules, prompt_time))
+        multiplier = scoring.prompt_multiplier(rules, kind)
+        if kind == 'unrelated':
+            prompt_status = "(Unrelated Art, no points)" if multiplier == 0 else f"(Unrelated Art, {scoring.percent(multiplier)} points)"
+        elif kind == 'late':
+            prompt_status = "(Late, no points)" if multiplier == 0 else f"(Late, {scoring.percent(multiplier)} points)"
+        elif kind == 'grace':
+            prompt_status = f"(Grace Period, {scoring.percent(multiplier)} points)"
         else:
             prompt_status = "(Current)"
         
-        # Build the DM intro message
+        # Build the DM intro message: what is submitted and how the flow works
         if prompt_day == 0:
-            dm_intro = "## Starting submission process!\nSubmitting: **Unrelated art** (no prompt, no points)\n---"
+            points_note = "no points" if multiplier == 0 else f"{scoring.percent(multiplier)} points"
+            what = f"Submitting: **Unrelated art** (no prompt, {points_note})"
         else:
-            dm_intro = f"## Starting submission process!\nSubmitting for: Day {prompt_day} {prompt_status}\n---"
+            what = f"Submitting for: **Day {prompt_day}** {prompt_status}"
+        dm_intro = (
+            f"## Let's submit your art!\n{what}\n"
+            f"You'll be a sked a couple of short questions, answer these honestly.\n"
+            f"You will be able to review your submission before anything is actually posted.\n"
+            f"-# Take your time, this stays open as long as you keep going (it closes after "
+            f"{SubmissionFlowView.IDLE_MINUTES} minutes without an answer). Type `back` or use Go Back to change an answer.\n••────────꒰ঌ•✦•໒꒱────────••"
+        )
         
         # Try to create DM
         try:
@@ -1028,13 +1192,13 @@ class Artfight(commands.GroupCog, name="artfight"):
             await dm_channel.send(dm_intro)
         except discord.Forbidden:
             await ctx.reply(
-                "❌ I can't DM you! Please enable DMs from server members and try again.",
+                "I can't DM you! Please enable DMs from server members and try again.",
                 ephemeral=True
             )
             return
         
         await ctx.reply(
-            "✅ Check your DMs to continue with your submission!",
+            "Check your DMs to continue with your submission!",
             ephemeral=True
         )
         
@@ -1059,33 +1223,38 @@ class Artfight(commands.GroupCog, name="artfight"):
                 message.channel.id == dm_channel.id
             )
         
-        # Handle the submission flow
-        # Only wait_for messages when the flow expects text input (not during button steps)
-        BUTTON_TIMEOUT = 300  # 5 minutes for button steps (matches View timeout)
-        button_wait_start = None
-        
+        # One idle clock for the whole flow: every message and button press
+        # resets it, a reminder comes before it runs out, and the step
+        # buttons never time out on their own.
+        idle_limit = SubmissionFlowView.IDLE_MINUTES * 60
+        warning_at = idle_limit - SubmissionFlowView.IDLE_WARNING * 60
         try:
             while not flow.is_finished():
+                idle = flow.idle_seconds()
+                if idle >= idle_limit:
+                    flow.stop()
+                    await dm_channel.send(
+                        "⌛ Your submission closed after "
+                        f"{SubmissionFlowView.IDLE_MINUTES} minutes without an answer, nothing was posted. "
+                        "Start again with `/artfight submit` whenever you're ready."
+                    )
+                    return
+                if idle >= warning_at and not flow.idle_warned:
+                    await flow.warn_idle()
                 if flow.expects_message():
-                    button_wait_start = None  # Reset button timer
                     try:
-                        message = await self.bot.wait_for('message', check=check, timeout=600)
-                        await flow.handle_message(message)
-                    except TimeoutError:
-                        await dm_channel.send("❌ Submission timed out. Please start again with `/artfight submit`.")
-                        return
+                        message = await self.bot.wait_for('message', check=check, timeout=min(30, max(1, idle_limit - idle)))
+                    except (TimeoutError, asyncio.TimeoutError):
+                        continue
+                    flow.touch()
+                    await flow.handle_message(message)
                 else:
-                    # Button step - track how long we've been waiting
-                    if button_wait_start is None:
-                        button_wait_start = time.time()
-                    elif time.time() - button_wait_start > BUTTON_TIMEOUT:
-                        await dm_channel.send("❌ Submission timed out. Please start again with `/artfight submit`.")
-                        return
                     await asyncio.sleep(1)
                     
         except Exception as e:
             self.bot.logger.error(f"Error in submit flow for user {ctx.author.id}: {e}")
-            await dm_channel.send(f"❌ An error occurred: {e}")
+            flow.stop()
+            await dm_channel.send(limits.content(f"Something went wrong, nothing was posted: {e}"))
 
     @submit.autocomplete('prompt_day')
     async def prompt_day_autocomplete(
@@ -1096,14 +1265,14 @@ class Artfight(commands.GroupCog, name="artfight"):
         """Autocomplete for the prompt_day parameter."""
         return await self._get_prompt_choices(interaction.guild_id)
 
-    @commands.hybrid_command(name='score')
+    @commands.hybrid_command(name='scores', brief="Show the team scores (admins)")
     @commands.guild_only()
     async def scores(self, ctx: commands.Context):
         """
         Shows the scores for the teams. Admin only.
         Non-admins get a polite rejection (with a 1% chance of gaslighting).
         
-        Last docstring edit: -FoxyHunter V4.4.0
+        Last docstring edit: -FoxyHunter V5.2.0
         Last method edit: -FoxyHunter V4.4.0
         
         :param ctx: The command context
@@ -1174,8 +1343,8 @@ class Artfight(commands.GroupCog, name="artfight"):
             lead = team_data[0]['score'] - team_data[1]['score']
             score_embed.set_footer(text=f"{team_data[0]['role'].name} is {lead:,} {points_name} ahead!")
         
-        # Add fields for each team
-        for i, team in enumerate(team_data):
+        # Add fields for each team (Discord allows 25 fields per embed)
+        for i, team in enumerate(team_data[:25]):
             prefix = "🥇" if i == 0 and not scores_tied else "🥈" if i == 1 else ""
             score_embed.add_field(
                 name=f"{prefix} {team['role'].name}",
@@ -1183,7 +1352,7 @@ class Artfight(commands.GroupCog, name="artfight"):
                 inline=True
             )
         
-        await ctx.reply(embed=score_embed)
+        await ctx.reply(embed=limits.embed(score_embed))
 
     @commands.hybrid_command(name='list_players', brief="List all artfight players with their stats")
     @commands.guild_only()
@@ -1257,245 +1426,3 @@ class Artfight(commands.GroupCog, name="artfight"):
         await ctx.reply(first_msg, allowed_mentions=discord.AllowedMentions.none())
         for msg in messages:
             await ctx.channel.send(msg, allowed_mentions=discord.AllowedMentions.none())
-
-    @commands.hybrid_command(name='modify_points', brief="Modify points for a submission")
-    @commands.guild_only()
-    @commands.has_permissions(manage_roles=True)
-    @app_commands.describe(
-        member="The member whose submission points to modify",
-        submission_url="The URL of the submission (from the submissions channel)",
-        point_change="Amount to add (positive) or subtract (negative)"
-    )
-    async def modify_points(
-        self,
-        ctx: commands.Context,
-        member: discord.Member,
-        submission_url: str,
-        point_change: int
-    ):
-        """
-        Modify points for a specific submission. Admin only.
-        Use positive numbers to add points, negative to subtract.
-        
-        Last docstring edit: -FoxyHunter V4.4.0
-        Last method edit: -FoxyHunter V4.4.0
-        
-        :param ctx: The command context
-        :param member: The member whose submission to modify
-        :param submission_url: The submission URL (unique identifier)
-        :param point_change: Amount to add or subtract
-        """
-        # Find which team the member is on
-        member_team = get_user_team(self.artfight_repo, ctx.guild.id, member.id)
-        if member_team is None:
-            await ctx.reply(f"❌ {member.mention} is not registered in artfight.", ephemeral=True)
-            return
-        
-        # Get the submission
-        submission = self.artfight_repo.get_team_member_submission(
-            ctx.guild.id, member_team, member.id, submission_url
-        )
-        if submission is None:
-            await ctx.reply(
-                f"❌ Could not find a submission with that URL for {member.mention}.\n"
-                f"Make sure you copied the full URL from the submission embed.",
-                ephemeral=True
-            )
-            return
-        
-        old_points = submission.get('points', 0)
-        title = submission.get('title', 'Untitled')
-        
-        # Apply the modification
-        new_points = self.artfight_repo.modify_submission_points(
-            ctx.guild.id, member_team, member.id, submission_url, point_change
-        )
-        
-        if new_points is None:
-            await ctx.reply("❌ Failed to modify points.", ephemeral=True)
-            return
-        
-        points_name = self.artfight_repo.get_points_name(ctx.guild.id)
-        
-        # Build confirmation embed
-        embed = discord.Embed(
-            title="✅ Points Modified",
-            color=discord.Color.green() if point_change >= 0 else discord.Color.orange()
-        )
-        embed.add_field(name="Member", value=member.mention, inline=True)
-        embed.add_field(name="Submission", value=title, inline=True)
-        embed.add_field(name="Change", value=f"{point_change:+d} {points_name}", inline=True)
-        embed.add_field(name="Before", value=f"{old_points} {points_name}", inline=True)
-        embed.add_field(name="After", value=f"{new_points} {points_name}", inline=True)
-        embed.set_footer(text=f"Modified by {ctx.author}")
-        
-        await ctx.reply(embed=embed)
-        self.bot.logger.info(
-            f"Points modified for {member.id} submission '{title}': {old_points} -> {new_points} "
-            f"(delta: {point_change}) by {ctx.author.id}"
-        )
-
-    @commands.hybrid_command(name="remove_member", brief="Remove a member from artfight")
-    @commands.guild_only()
-    @commands.has_permissions(manage_roles=True)
-    @app_commands.describe(
-        member="The member to remove from artfight",
-        keep_submissions="Keep this member's submissions and points on the board? (Default: Yes)"
-    )
-    async def remove_member(
-        self,
-        ctx: commands.Context,
-        member: discord.Member,
-        keep_submissions: bool = True
-    ):
-        """
-        Remove a member from artfight. Admin only.
-        Removes the member from internal data and their team/artfight roles.
-        
-        Last docstring edit: -FoxyHunter V4.4.0
-        Last method edit: -FoxyHunter V4.4.0
-        
-        :param ctx: The command context
-        :param member: The Discord member to remove
-        :param keep_submissions: Whether to keep their submissions (True) or remove them (False)
-        """
-        # Find which team the member is on
-        member_team = get_user_team(self.artfight_repo, ctx.guild.id, member.id)
-        if member_team is None:
-            await ctx.reply(f"❌ {member.mention} is not registered in artfight.", ephemeral=True)
-            return
-        
-        # Get member data for the confirmation embed
-        member_data = self.artfight_repo.get_team_member(ctx.guild.id, member_team, member.id)
-        points = member_data.get('points', 0) if member_data else 0
-        submissions = member_data.get('submissions', {}) if member_data else {}
-        submission_count = len(submissions)
-        
-        # Get team role
-        teams = self.artfight_repo.get_teams(ctx.guild.id)
-        team_role_id = teams.get(member_team)
-        team_role = ctx.guild.get_role(team_role_id) if team_role_id else None
-        
-        # Get artfight role
-        artfight_role_id = self.artfight_repo.get_artfight_role(ctx.guild.id)
-        artfight_role = ctx.guild.get_role(artfight_role_id) if artfight_role_id else None
-        
-        points_name = self.artfight_repo.get_points_name(ctx.guild.id)
-        
-        # Build confirmation embed
-        embed = discord.Embed(
-            title="⚠️ Confirm Member Removal",
-            color=discord.Color.orange()
-        )
-        embed.add_field(name="Member", value=member.mention, inline=True)
-        embed.add_field(name="Team", value=team_role.mention if team_role else member_team, inline=True)
-        embed.add_field(name="Points", value=f"{points} {points_name}", inline=True)
-        embed.add_field(name="Submissions", value=str(submission_count), inline=True)
-        embed.add_field(
-            name="Keep Submissions?",
-            value="✅ Yes - Points stay on the board" if keep_submissions else "❌ No - Points will be removed",
-            inline=False
-        )
-        embed.set_footer(text="This action cannot be undone!")
-        
-        # Store references for the view callbacks
-        artfight_repo = self.artfight_repo
-        bot = self.bot
-        guild_id = ctx.guild.id
-        
-        class RemoveMemberView(discord.ui.View):
-            def __init__(self):
-                super().__init__(timeout=60)
-                self.result = None
-            
-            @discord.ui.button(label="Remove Member", style=discord.ButtonStyle.danger, emoji="🗑️")
-            async def confirm_remove(self, interaction: discord.Interaction, button: discord.ui.Button):
-                if interaction.user.id != ctx.author.id:
-                    await interaction.response.send_message("Only the command invoker can confirm.", ephemeral=True)
-                    return
-                
-                try:
-                    # Remove from repo (this handles point deduction if keep_submissions is False)
-                    if not keep_submissions:
-                        # Remove all submissions first (this deducts points)
-                        for sub_url in list(submissions.keys()):
-                            artfight_repo.remove_team_member_submission(guild_id, member_team, member.id, sub_url)
-                    
-                    # Remove member from repo
-                    artfight_repo.remove_team_member(guild_id, member_team, member.id)
-                    
-                    # Remove roles
-                    roles_to_remove = []
-                    if team_role:
-                        roles_to_remove.append(team_role)
-                    if artfight_role:
-                        roles_to_remove.append(artfight_role)
-                    
-                    role_removal_errors = []
-                    if roles_to_remove:
-                        try:
-                            await member.remove_roles(*roles_to_remove)
-                        except discord.Forbidden:
-                            role_removal_errors.append("Missing permissions to remove roles")
-                        except discord.HTTPException as e:
-                            role_removal_errors.append(f"Failed to remove roles: {e}")
-                    
-                    # Build result message
-                    result_embed = discord.Embed(
-                        title="✅ Member Removed",
-                        color=discord.Color.green()
-                    )
-                    result_embed.add_field(name="Member", value=member.mention, inline=True)
-                    result_embed.add_field(name="Team", value=member_team, inline=True)
-                    
-                    if keep_submissions:
-                        result_embed.add_field(
-                            name="Submissions",
-                            value=f"Kept {submission_count} submission(s) ({points} {points_name})",
-                            inline=False
-                        )
-                    else:
-                        result_embed.add_field(
-                            name="Submissions",
-                            value=f"Removed {submission_count} submission(s) ({points} {points_name} deducted)",
-                            inline=False
-                        )
-                    
-                    if role_removal_errors:
-                        result_embed.add_field(
-                            name="⚠️ Role Removal Issues",
-                            value="\n".join(role_removal_errors),
-                            inline=False
-                        )
-                    
-                    await interaction.response.edit_message(embed=result_embed, view=None)
-                    bot.logger.info(f"Member {member.id} removed from artfight in guild {guild_id} by {ctx.author.id}")
-                    self.result = "removed"
-                    
-                except Exception as e:
-                    await interaction.response.send_message(f"❌ Error removing member: {e}", ephemeral=True)
-                    bot.logger.error(f"Error removing member {member.id}: {e}")
-                    self.result = "error"
-                
-                self.stop()
-            
-            @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
-            async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
-                if interaction.user.id != ctx.author.id:
-                    await interaction.response.send_message("Only the command invoker can cancel.", ephemeral=True)
-                    return
-                
-                await interaction.response.edit_message(
-                    embed=discord.Embed(title="❌ Cancelled", color=discord.Color.grey()),
-                    view=None
-                )
-                self.result = "cancelled"
-                self.stop()
-        
-        view = RemoveMemberView()
-        await ctx.reply(embed=embed, view=view)
-        await view.wait()
-        
-        if view.result is None:
-            # Timed out
-            await ctx.channel.send("Member removal timed out.", reference=ctx.message)

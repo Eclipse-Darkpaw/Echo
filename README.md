@@ -10,12 +10,8 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 ```
 
-`requirements.txt` mirrors the `dependencies` in `pyproject.toml`: whenever
-you change one, update the other to match. Copy `.env.example` to `.env`
-and fill in the guardian user IDs and the `<BOTNAME>_TOKEN` /
-`<BOTNAME>_PREFIX` values of the bots you want to run.
-
-Also fetch the used spaCy models :
+`requirements.txt` mirrors the `dependencies` in `pyproject.toml`.
+Also fetch the used spaCy models if needed:
 
 ```bash
 .venv/bin/python -m spacy download en_core_web_md
@@ -32,6 +28,13 @@ Optional flags:
 
 * `--test-bot` — use the `*_TEST_TOKEN` / `*_TEST_PREFIX` variables instead
 * `--no-notif` — skip the startup DM to the guardians
+
+## Web admin panel
+
+A web panel hosted inside the bot process (uvicorn in a daemon thread) with
+Discord OAuth login. With `--test-bot` (or `--dev-web`) the panel switches
+to a dev profile where guardians who share a server with the bot have access.
+Logins and mutations are recorded in `logs/web_admin.log`.
 
 ## Repo modifications
 
@@ -50,6 +53,21 @@ Last method edit: -name Vx.x.x
 as well as adding all changes to the change log below
 
 ## Change Log
+
+### 5.2.0 / Web admin panel (phase 1)
+
+* Add: web_admin module: signed sessions, CSRF protection
+* Add plugin registry API: cogs register `WebPlugin`s and the server
+  mounts them under `/guild/{guild_id}/{slug}` with the guild access gate
+  enforced centrally.
+* Add the artfight web plugin in fruitiger aero style for full overview and
+  artfight management.
+* Fix a save race: the end-after-start validation read back from the
+  asynchronously reloading file watcher cache and could reject valid
+  saves; it now compares the submitted form values.
+* Add WebAdminRepo (data/web_admin.json) for per-guild granted users.
+* Add `docs/TERMS.md` and `docs/PRIVACY.md` to link from the panel's
+  Discord application page.
 
 ### 5.0.1 / Startup guard, packaging & dependency updates
 

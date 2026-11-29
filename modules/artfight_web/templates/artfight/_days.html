@@ -1,0 +1,124 @@
+{#
+    The prompt/yap editor: a calendar of the artfight days (date,
+    content and run state per day) driving one focused editor with a
+    Discord markdown toolbar. Every day keeps its own textarea in the
+    form so one save stores all days; only the active one is shown.
+    Cells and prev/next are plain ?day= links, artfight.js switches
+    days in place instead of reloading.
+#}
+
+{% macro day_cell(cell, active_day, empty_label) -%}
+{%- set states = [] -%}
+{%- if cell.value %}{% set _ = states.append('is-written') %}{% else %}{% set _ = states.append('is-empty') %}{% endif -%}
+{%- if cell.final %}{% set _ = states.append('is-final') %}{% endif -%}
+{%- if cell.posted %}{% set _ = states.append('is-posted') %}{% endif -%}
+{%- if cell.live %}{% set _ = states.append('is-live') %}{% endif -%}
+{%- if cell.day == active_day %}{% set _ = states.append('is-active') %}{% endif -%}
+<a class="day-cell {{ states|join(' ') }}" href="?day={{ cell.day }}" data-day="{{ cell.day }}"{% if cell.day == active_day %} aria-current="true"{% endif %}>
+    <span class="dc-top"><span class="dc-day">Day {{ cell.day }}</span>{% if cell.short_date %}<span class="dc-date">{% if cell.weekday %}<span class="dc-weekday">{{ cell.weekday }} </span>{% endif %}{{ cell.short_date }}</span>{% endif %}</span>
+    <span class="dc-excerpt" data-dc-excerpt data-empty="{{ 'Not sent' if cell.final else empty_label }}">{{ cell.excerpt or ('Not sent' if cell.final else empty_label) }}</span>
+    <span class="dc-state">{% if cell.final %}Final results{% elif cell.posted %}Posted{% elif cell.live %}Live now{% endif %}</span>
+</a>
+{%- endmacro %}
+
+{% macro day_editor(kind, singular, days, active_day, limit, mention_roles, placeholder, empty_label, note, guild_id) %}
+<form method="post" action="/guild/{{ guild_id }}/artfight/{{ kind }}" class="stack day-editor" data-preview-form data-dirty-track data-day-editor>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="active_day" value="{{ active_day }}" data-active-day data-no-dirty>
+
+    <section class="group">
+        <div class="group-title-bar">
+            <span>Artfight days</span>
+            <span class="day-legend" aria-hidden="true">
+                <span class="lg lg-written">written</span><span class="lg lg-empty">{{ empty_label|lower }}</span><span class="lg lg-posted">posted</span><span class="lg lg-final">final results</span>
+            </span>
+        </div>
+        <div class="group-body day-cal-wrap">
+            {% if days.scheduled %}
+            <div class="day-cal" role="list">
+                {% for name in ('Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat') %}<div class="day-dow" aria-hidden="true">{{ name }}</div>{% endfor %}
+                {% for week in days.weeks %}{% for cell in week %}
+                {% if cell %}<div class="day-slot" role="listitem">{{ day_cell(cell, active_day, empty_label) }}</div>{% else %}<div class="day-slot day-blank" aria-hidden="true"></div>{% endif %}
+                {% endfor %}{% endfor %}
+            </div>
+            {% else %}
+            <p class="field-help">No dates are set yet, so the days have no dates. {{ singular|capitalize }}s can still be prepared, saving needs the dates.</p>
+            <div class="day-cal day-cal-plain" role="list">
+                {% for cell in days.cells %}<div class="day-slot" role="listitem">{{ day_cell(cell, active_day, empty_label) }}</div>{% endfor %}
+            </div>
+            {% endif %}
+        </div>
+    </section>
+
+    <div class="two-col">
+    <div class="control-col">
+    <section class="group editor-group">
+        <div class="group-title-bar editor-head">
+            <span data-editor-title>Day {{ active_day }}</span>
+            <span class="editor-nav">
+                <a class="btn btn-small btn-secondary{{ ' is-disabled' if active_day <= 1 }}" href="?day={{ active_day - 1 if active_day > 1 else 1 }}" data-day-step="-1">Previous day</a>
+                <a class="btn btn-small btn-secondary{{ ' is-disabled' if active_day >= days.cells|length }}" href="?day={{ active_day + 1 if active_day < days.cells|length else active_day }}" data-day-step="1">Next day</a>
+            </span>
+        </div>
+        <div class="group-body">
+            <div class="md-toolbar" role="toolbar" aria-label="Formatting">
+                <button type="button" class="tb-btn" data-md="**" title="Bold (Ctrl+B)" aria-label="Bold"><strong>B</strong></button>
+                <button type="button" class="tb-btn" data-md="*" title="Italic (Ctrl+I)" aria-label="Italic"><em>I</em></button>
+                <button type="button" class="tb-btn" data-md="__" title="Underline (Ctrl+U)" aria-label="Underline"><u>U</u></button>
+                <button type="button" class="tb-btn" data-md="~~" title="Strikethrough" aria-label="Strikethrough"><s>S</s></button>
+                <button type="button" class="tb-btn tb-code" data-md="`" title="Inline code" aria-label="Inline code">code</button>
+                <button type="button" class="tb-btn" data-md="||" title="Spoiler" aria-label="Spoiler">spoiler</button>
+                <button type="button" class="tb-btn" data-md-line="&gt; " title="Quote" aria-label="Quote">quote</button>
+                {% if mention_roles %}
+                <span class="tb-sep" aria-hidden="true"></span>
+                <select class="aero-select tb-mention" data-mention data-no-dirty aria-label="Insert a role mention">
+                    <option value="">Mention a role</option>
+                    {% for role in mention_roles %}<option value="{{ role.id }}" data-role>{{ role.name }}</option>{% endfor %}
+                </select>
+                {% endif %}
+            </div>
+
+            {% for cell in days.cells %}
+            <div class="day-pane{% if cell.day == active_day %} is-active{% endif %}{% if cell.final %} is-final-pane{% endif %}" data-day-pane="{{ cell.day }}" data-title="Day {{ cell.day }}{% if cell.long_date %}, {{ cell.long_date }}{% endif %}"{% if cell.date %} data-date="{{ cell.date }}"{% endif %}{% if cell.final %} data-final data-preview-off="On the last day Echo posts the final results instead of a {{ singular }}."{% endif %}>
+                {% if cell.final %}
+                <div class="final-day">
+                    <span class="final-day-icon" aria-hidden="true"></span>
+                    <div class="final-day-text">
+                        <strong>The last day has no {{ singular }}</strong>
+                        <p>On {{ cell.long_date or 'the last day' }} Echo closes submissions and posts the final scores and the hall of fame instead of a {{ singular }}. If you add days later, this day gets a {{ singular }} again.</p>
+                        <a class="btn btn-small" href="/guild/{{ guild_id }}/artfight/results?part=final">Edit the final results</a>
+                    </div>
+                </div>
+                {% if cell.value %}
+                <div class="final-day-stored" data-final-stored>
+                    <input type="hidden" name="day_{{ cell.day }}" id="day_{{ cell.day }}" value="{{ cell.value }}">
+                    <span class="final-day-stored-text"><strong>A {{ singular }} is stored for this day but never sent:</strong> <span class="stored-excerpt">{{ cell.excerpt }}</span></span>
+                    <button type="button" class="btn btn-small btn-secondary" data-clear-final="day_{{ cell.day }}">Clear it</button>
+                </div>
+                {% endif %}
+                {% else %}
+                <label class="sr-only" for="day_{{ cell.day }}">Day {{ cell.day }} {{ singular }}</label>
+                <textarea id="day_{{ cell.day }}" name="day_{{ cell.day }}" class="cell-input editor-area" rows="6" maxlength="{{ limit }}" data-autogrow data-limit="{{ limit }}" placeholder="{{ placeholder }}">{{ cell.value }}</textarea>
+                <div class="editor-foot">
+                    <span class="editor-notes">
+                        {% if cell.posted %}<span class="note note-posted">Already posted, edits here do not change the message on Discord.</span>
+                        {% elif cell.date %}<span class="note" data-post-note data-date="{{ cell.date }}"{% if preview_time %} data-time="{{ preview_time }}"{% endif %}>Posts on {{ cell.long_date }}{% if preview_time %} at {{ preview_time }} UTC{% endif %}.</span>
+                        {% endif %}
+                    </span>
+                    <span class="char-count" data-count-for="day_{{ cell.day }}"></span>
+                </div>
+                {% endif %}
+            </div>
+            {% endfor %}
+        </div>
+    </section>
+
+    <div class="command-bar">
+        <p class="command-note">{{ note }}</p>
+        <button type="submit" class="btn">Save all {{ singular }}s</button>
+    </div>
+    </div>
+    <aside class="preview-col">{{ caller() }}</aside>
+    </div>
+</form>
+{% endmacro %}

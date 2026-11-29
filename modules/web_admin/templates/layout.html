@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}{{ page_title or 'Web Admin' }}{% endblock %} | Echo Web Admin</title>
+    <link rel="stylesheet" href="/static/style.css?v={{ asset_version }}">
+    {% block head %}{% endblock %}
+    <script src="/static/controls.js?v={{ asset_version }}" defer></script>
+    <script src="/static/clock.js?v={{ asset_version }}" defer></script>
+    {% block scripts %}{% endblock %}
+    <link rel="icon" href="data:,">
+</head>
+{% macro server_orb(guild, size='') -%}
+{% if guild.icon_url %}<img class="orb {{ size }}" src="{{ guild.icon_url }}" alt="">{% else %}<span class="orb orb-mono {{ size }} hue-{{ guild.id % 12 }}">{{ guild.name[:1]|upper }}</span>{% endif %}
+{%- endmacro %}
+{% if current_guild %}
+<body class="app">
+    <div class="app-window">
+        <div class="win-top">
+            <div class="win-titlebar">
+                <span class="win-title">Echo Web Admin</span>
+                {% if dev_mode %}<span class="badge badge-dev" title="Guardian-only dev mode (--test-bot)">DEV</span>{% endif %}
+                <span class="win-controls" aria-hidden="true"><span class="wc wc-min"></span><span class="wc wc-max"></span><span class="wc wc-close"></span></span>
+            </div>
+            <div class="win-addressbar">
+                {% if back_href %}<a class="nav-orb" href="{{ back_href }}" title="Back to {{ crumbs[-2].label }}" aria-label="Back to {{ crumbs[-2].label }}"></a>{% endif %}
+                <nav class="breadcrumb" aria-label="Location">
+                    {{ server_orb(current_guild, 'orb-xs') }}
+                    {% for crumb in crumbs %}
+                    {% if not loop.last %}<a class="crumb" href="{{ crumb.href }}">{{ crumb.label }}</a><span class="crumb-sep" aria-hidden="true"></span>{% else %}<span class="crumb crumb-current" aria-current="page">{{ crumb.label }}</span>{% endif %}
+                    {% endfor %}
+                </nav>
+                <div class="win-user">
+                    <span class="user-name">{{ user.username }}</span>
+                    <form method="post" action="/auth/logout" class="inline-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <button type="submit" class="btn btn-small btn-secondary">Log out</button>
+                    </form>
+                </div>
+            </div>
+        </div>
+
+        <div class="win-body">
+            <aside class="nav-pane" aria-label="Navigation">
+                <a class="pane-server" href="/guild/{{ current_guild.id }}">
+                    {{ server_orb(current_guild) }}
+                    <span class="pane-server-name">{{ current_guild.name }}</span>
+                </a>
+                <a class="pane-link pane-home{{ ' active' if home_active }}" href="/guild/{{ current_guild.id }}"{% if home_active %} aria-current="page"{% endif %}>Server home</a>
+                <nav class="pane-modules" aria-label="Apps">
+                    <div class="pane-heading">Apps</div>
+                    {% for module in sidebar_modules %}
+                    <div class="pane-module">
+                        <a class="pane-module-title{{ ' active' if module.active }}" href="{{ module.href }}">{{ module.name }}</a>
+                        {% if module.pages %}
+                        <ul class="pane-links">
+                            {% for page_link in module.pages %}
+                            <li><a class="pane-link{{ ' active' if page_link.active }}" href="{{ page_link.href }}"{% if page_link.active %} aria-current="page"{% endif %}>{{ page_link.label }}</a></li>
+                            {% endfor %}
+                        </ul>
+                        {% elif not module.set_up %}
+                        <p class="pane-note">Not set up in this server yet</p>
+                        {% endif %}
+                    </div>
+                    {% else %}
+                    <p class="pane-note">No apps are installed in this panel.</p>
+                    {% endfor %}
+                </nav>
+                {% if nav_guilds|length > 1 %}
+                <div class="pane-see-also">
+                    <div class="pane-heading">Other servers</div>
+                    {% for guild in nav_guilds if guild.id != current_guild.id %}
+                    <a class="pane-other" href="/guild/{{ guild.id }}">{{ server_orb(guild, 'orb-sm') }}<span>{{ guild.name }}</span></a>
+                    {% endfor %}
+                    <a class="pane-other pane-all" href="/">All servers</a>
+                </div>
+                {% endif %}
+            </aside>
+
+            <main class="content-pane" id="content">
+                {% if flash %}<div class="flash flash-{{ flash.kind }}" role="status">{{ flash.message }}</div>{% endif %}
+                {% block content %}{% endblock %}
+            </main>
+        </div>
+
+        <div class="win-statusbar">
+            <span>{{ current_guild.name }}</span>
+            <span class="status-sep" aria-hidden="true"></span>
+            <span>Signed in as {{ user.username }}</span>
+            <span class="spacer"></span>
+            <span class="status-app">Echo Web Admin | {{ bot_name }}</span>
+        </div>
+    </div>
+</body>
+{% else %}
+<body class="logon">
+    <main class="logon-main">
+        {% if flash %}<div class="flash flash-{{ flash.kind }}" role="status">{{ flash.message }}</div>{% endif %}
+        {{ self.content() }}
+    </main>
+    <footer class="logon-bar">
+        <span class="logon-brand">Echo Web Admin</span>
+        {% if dev_mode %}<span class="badge badge-dev" title="Guardian-only dev mode (--test-bot)">DEV</span>{% endif %}
+        <span class="spacer"></span>
+        {% if user %}
+        <span class="logon-user">Signed in as <strong>{{ user.username }}</strong></span>
+        <form method="post" action="/auth/logout" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="power-btn" title="Log out"><img class="power-icon" src="/static/power.svg?v={{ asset_version }}" alt=""><span>Log out</span></button>
+        </form>
+        {% else %}
+        <a class="btn btn-small" href="/auth/login">Log in</a>
+        {% endif %}
+    </footer>
+</body>
+{% endif %}
+</html>

@@ -1,0 +1,26 @@
+{#
+    The prompt time world map: Pins, lines and box anchors 
+    come from WORLD_CITIES in routes.py; tz.js
+    places the boxes and fills in the DST correct times.
+#}
+<div class="tz-map">
+    <div class="tz-map-head">Prompt drops at <strong>{{ utc }} UTC</strong></div>
+    <div class="tz-map-body">
+        <img class="worldmap" src="/static/worldmap.svg?v={{ asset_version }}" alt="World map">
+        <svg class="tm-overlay" viewBox="0 0 1000 500" preserveAspectRatio="none" aria-hidden="true">
+            {% for pin in world_pins %}
+            <line class="tm-line" x1="{{ pin.x }}" y1="{{ pin.y }}" x2="{{ pin.ax }}" y2="{{ pin.ay }}" vector-effect="non-scaling-stroke"/>
+            {% endfor %}
+            {% for pin in world_pins %}
+            <circle class="tm-dot" cx="{{ pin.x }}" cy="{{ pin.y }}" r="7" vector-effect="non-scaling-stroke"/>
+            {% endfor %}
+        </svg>
+        {% for pin in world_pins %}
+        <span class="tm-slot tm-side-{{ pin.side }}" data-x="{{ pin.left }}" data-y="{{ pin.top }}">
+            <span class="tm-city">{{ pin.name }}</span> <span class="tm-time" data-tz="{{ pin.zone }}">--:--</span>
+        </span>
+        {% endfor %}
+        <span class="tm-utc">{{ utc }} UTC</span>
+    </div>
+    <div class="tz-map-foot" data-tz-self>Your local time appears here</div>
+</div>

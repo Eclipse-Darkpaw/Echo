@@ -1,0 +1,23 @@
+{% extends 'layout.html' %}
+{% block title %}No access{% endblock %}
+{% block content %}
+<div class="task-dialog" role="alertdialog" aria-labelledby="dialog-instruction">
+    <div class="dialog-titlebar"><span class="dialog-title">Echo Web Admin</span><span class="wc wc-close" aria-hidden="true"></span></div>
+    <div class="dialog-body">
+        <span class="dialog-icon icon-info" aria-hidden="true"></span>
+        <div class="dialog-text">
+            <h1 class="dialog-instruction" id="dialog-instruction">Nothing to see here (yet)</h1>
+            <p>You are logged in as <strong>{{ user.username }}</strong>, but you don't have admin
+            access to any server {{ bot_name }} is in.</p>
+            <p class="muted">Ask a server admin to grant you access, or log in with an account that
+            has admin permissions in one of the bot's servers.</p>
+        </div>
+    </div>
+    <div class="dialog-buttons">
+        <form method="post" action="/auth/logout" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="btn">Log out</button>
+        </form>
+    </div>
+</div>
+{% endblock %}

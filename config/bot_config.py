@@ -75,3 +75,7 @@ class BotConfig:
     @property
     def guardians(self) -> list:
         return self._guardians
+
+    @property
+    def is_test_bot(self) -> bool:
+        return self._is_test_bot_set

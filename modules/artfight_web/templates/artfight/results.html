@@ -1,0 +1,88 @@
+{% extends 'layout.html' %}
+{% from 'artfight/_page.html' import page_head %}
+{% block title %}Artfight results | {{ current_guild.name }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ plugin_static }}/artfight.css?v={{ asset_version }}">
+<link rel="stylesheet" href="/guild/{{ current_guild.id }}/artfight/preview.css">{% endblock %}
+{% block scripts %}<script src="{{ plugin_static }}/artfight.js?v={{ asset_version }}" defer></script>{% endblock %}
+{% macro describe(name) -%}
+{{ variables.get(name) or (variables['team1_name'] if name.startswith('team1_') else '') }}
+{%- endmacro %}
+{% block content %}
+{{ page_head('Results messages', 'How bot announces the standings and the final results') }}
+
+<form method="post" action="/guild/{{ guild_id }}/artfight/results" class="stack results-editor" id="results-form"
+      data-results-editor data-dirty-track data-render-url="/guild/{{ guild_id }}/artfight/results/render">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="active_part" value="{{ active_part }}" data-active-part data-no-dirty>
+
+    <div class="part-picker" role="tablist" aria-label="Messages">
+        {% for part in parts %}
+        <a class="part-card{{ ' is-active' if part.key == active_part }}" href="?part={{ part.key }}" data-part="{{ part.key }}"
+           role="tab" aria-selected="{{ 'true' if part.key == active_part else 'false' }}">
+            <span class="part-step" aria-hidden="true">{{ loop.index }}</span>
+            <span class="part-text"><strong>{{ part.label }}</strong><span>{{ part.when }}</span></span>
+            <span class="part-badge" data-part-badge{% if not part.changed %} hidden{% endif %}>Changed</span>
+        </a>
+        {% endfor %}
+    </div>
+
+    <div class="two-col">
+        <div class="control-col">
+            {% for part in parts %}
+            <div class="part-pane{{ ' is-active' if part.key == active_part }}" data-part-pane="{{ part.key }}" role="tabpanel">
+                {% for spec in part.specs %}
+                {% set field_id = 'tpl-' ~ spec.key|replace('.', '-') %}
+                {% set names = spec.variables|list + (team_slot_names|list if spec.team_slots else []) %}
+                <section class="group tpl-field">
+                    <div class="group-title-bar">
+                        <label class="tpl-label" for="{{ field_id }}">{{ spec.label }}</label>
+                        <button type="button" class="btn btn-small btn-secondary" data-reset-for="{{ field_id }}">Reset to default</button>
+                    </div>
+                    <div class="group-body">
+                        <p class="field-help">{{ spec.help }}</p>
+                        <div class="ph-chips" role="group" aria-label="Insert a placeholder">
+                            {% for name in names %}<button type="button" class="ph-chip" data-insert="{{ '{{' ~ name ~ '}}' }}" data-for="{{ field_id }}" title="{{ describe(name) }}">{{ name }}</button>{% endfor %}
+                        </div>
+                        <textarea id="{{ field_id }}" name="t.{{ spec.key }}" class="cell-input tpl-area" rows="{{ spec.rows }}" spellcheck="false"
+                                  data-autogrow data-placeholders="{{ names|join(' ') }}"{% if spec.team_slots %} data-team-slots{% endif %}{% if spec.required %} data-required{% endif %}
+                                  data-default="{{ spec.default }}" data-part-of="{{ part.key }}">{{ templates[spec.key] }}</textarea>
+                        <p class="tpl-status" data-status-for="{{ field_id }}" aria-live="polite"></p>
+                        <details class="ph-help">
+                            <summary>What these placeholders mean</summary>
+                            <dl>
+                                {% for name in names if variables.get(name) %}
+                                <dt>{{ '{{' ~ name ~ '}}' }}</dt><dd>{{ variables[name] }}</dd>
+                                {% endfor %}
+                            </dl>
+                        </details>
+                    </div>
+                </section>
+                {% endfor %}
+            </div>
+            {% endfor %}
+
+            <div class="command-bar">
+                <p class="command-note">Placeholders in double braces are filled in when Echo posts. An empty hall of fame section is left out. Saving checks every template first.</p>
+                <button type="submit" class="btn">Save all messages</button>
+            </div>
+        </div>
+
+        <aside class="preview-col">
+            <div class="vista-window">
+                <div class="vista-titlebar"><span class="vista-title">Live preview</span><span class="vista-controls"><span class="vc-min"></span><span class="vc-max"></span><span class="vc-close"></span></span></div>
+                <div class="preview-mode">
+                    <label for="preview-mode">Preview with</label>
+                    <select id="preview-mode" class="aero-select" data-preview-mode data-no-dirty>
+                        {% for value, label in modes %}<option value="{{ value }}"{% if value == mode %} selected{% endif %}>{{ label }}</option>{% endfor %}
+                    </select>
+                </div>
+                <div class="discord-channel-bar"><span class="aero-hash">#</span>{{ channel_name or 'prompts channel' }}</div>
+                <div id="live-preview" data-preview-kind="results" aria-live="polite">
+                    {% with messages=preview.messages, bot=preview.bot, time=preview.time, show_counts=True %}{% include 'artfight/_messages_fragment.html' %}{% endwith %}
+                </div>
+            </div>
+            <p class="preview-note">Shows the message with the templates as typed, nothing is saved until you save. The embed color follows the artfight role.</p>
+        </aside>
+    </div>
+</form>
+{% endblock %}

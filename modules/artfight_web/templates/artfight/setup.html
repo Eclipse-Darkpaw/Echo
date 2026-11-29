@@ -1,0 +1,45 @@
+{% extends 'layout.html' %}
+{% from 'artfight/_page.html' import page_head, state_icon %}
+{% block title %}Set up Artfight | {{ current_guild.name }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ plugin_static }}/artfight.css?v={{ asset_version }}">{% endblock %}
+{% block content %}
+{{ page_head('Set up Artfight', 'Artfight is not running in ' ~ current_guild.name ~ ' yet') }}
+
+<section class="getting-started">
+    <div class="gs-emblem" aria-hidden="true"><span class="gs-swoosh"></span></div>
+    <div class="gs-text">
+        <h2 class="section-title">What Artfight does</h2>
+        <ul class="feature-list">
+            <li><strong>Daily prompts.</strong> At prompt time bot posts the day's prompt and a yap, the standings go out shortly before.</li>
+            <li><strong>Teams and points.</strong> Members join a team with a button and earn points by submitting art.</li>
+            <li><strong>Final results.</strong> On the last day bot posts the final scores and a hall of fame.</li>
+        </ul>
+    </div>
+</section>
+
+<section class="group">
+    <span class="group-title">What bot may do in {{ current_guild.name }}</span>
+    <div class="group-body">
+        {% if server_checks %}
+        <ul class="check-list">
+            {% for check in server_checks %}
+            <li class="check-row">
+                {{ state_icon('ok' if check.ok else ('warn' if check.optional else 'bad'), small=True) }}
+                <span class="check-name">{{ check.name }}</span>
+                <span class="check-why">{% if not check.ok %}missing, {% endif %}{{ check.why }}{% if check.optional %} (optional){% endif %}</span>
+            </li>
+            {% endfor %}
+        </ul>
+        <p class="field-help">Channel specific permissions are checked once you pick the channels.</p>
+        {% else %}
+        <p class="muted">Bot's permissions in this server could not be read right now, they are checked again on the configuration page.</p>
+        {% endif %}
+    </div>
+</section>
+
+<form method="post" action="/guild/{{ guild_id }}/artfight/setup" class="command-bar">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <p class="command-note">Setting up creates an empty artfight for this server. Nothing gets posted until you pick the dates, a prompt time and the channels.</p>
+    <button type="submit" class="btn btn-large">Set up Artfight here</button>
+</form>
+{% endblock %}

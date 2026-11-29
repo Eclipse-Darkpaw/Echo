@@ -1,0 +1,149 @@
+{% extends 'layout.html' %}
+{% from 'artfight/_page.html' import page_head, state_icon %}
+{% block title %}Artfight | {{ current_guild.name }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ plugin_static }}/artfight.css?v={{ asset_version }}">
+<link rel="stylesheet" href="/guild/{{ current_guild.id }}/artfight/preview.css">{% endblock %}
+{% block scripts %}<script src="/static/tz.js?v={{ asset_version }}" defer></script>{% endblock %}
+{% block content %}
+{{ page_head('Artfight', summary.headline, clock=True) }}
+
+{% if attention %}
+{% set blocking = attention|selectattr('level', 'equalto', 'bad')|list|length %}
+{% set improve = attention|length - blocking %}
+<section class="attention{{ ' has-blocking' if blocking }}" aria-labelledby="attention-title">
+    <div class="attention-head">
+        <span class="attention-title" id="attention-title">Needs attention</span>
+        <span class="attention-count">{% if blocking %}{{ blocking }} blocking{% endif %}{% if blocking and improve %}, {% endif %}{% if improve %}{{ improve }} to improve{% endif %}</span>
+        <a class="attention-all" href="/guild/{{ guild_id }}/artfight/config">Open the checklist</a>
+    </div>
+    <ul class="attention-list">
+        {% for item in attention %}
+        <li class="att-row att-{{ item.level }}">
+            {{ state_icon(item.level) }}
+            <div class="att-main">
+                <div class="att-text"><strong>{{ item.title }}</strong>{% if item.detail %} <span>{{ item.detail }}</span>{% endif %}</div>
+                {% if item.strip %}
+                <div class="att-strip" aria-label="Days">
+                    {% for day in item.strip %}<a class="att-day is-{{ day.state }}{{ ' is-next' if day.next }}" href="{{ day.href }}" title="{{ day.title }}">{{ day.day }}</a>{% endfor %}
+                </div>
+                {% endif %}
+                {% if item.urgent %}<div class="att-urgent">{{ item.urgent }}</div>{% endif %}
+            </div>
+            {% if item.href %}<a class="btn btn-small btn-secondary" href="{{ item.href }}">{{ item.action }}</a>{% endif %}
+        </li>
+        {% endfor %}
+    </ul>
+</section>
+{% endif %}
+
+<section class="group">
+    <span class="group-title">Schedule</span>
+    <div class="group-body">
+        {% if calendar %}
+        <div class="schedule-row">
+            <div class="calendar-wrap">
+                {% include 'artfight/_calendar.html' %}
+
+                <div class="fact-lines">
+                    <div class="fact-line"><span class="fact-label">Current day:</span> <strong>{{ day }}{% if data.duration %} of {{ data.duration }}{% endif %}</strong></div>
+                    <div class="fact-line"><span class="fact-label">Start date:</span> {{ data.start_date }} UTC <span class="tz-date muted" data-utc-datetime="{{ data.start_date }}T00:00:00Z"></span></div>
+                    <div class="fact-line"><span class="fact-label">End date:</span> {{ data.end_date }} UTC <span class="tz-date muted" data-utc-datetime="{{ data.end_date }}T00:00:00Z"></span></div>
+                    {% if not data.prompt_time %}<div class="fact-line"><span class="fact-label">Prompt time:</span> not set</div>{% endif %}
+                </div>
+            </div>
+
+            {% if data.prompt_time %}
+            <div class="map-wrap">
+                {% set utc = data.prompt_time %}
+                {% include 'artfight/_tzmap.html' %}
+            </div>
+            {% endif %}
+        </div>
+        {% else %}
+        <p class="muted">No dates set, nothing on the calendar yet. <a href="/guild/{{ guild_id }}/artfight/config#section-schedule">Set the dates</a></p>
+        {% endif %}
+    </div>
+</section>
+
+<div class="group-row">
+    <section class="group">
+        <span class="group-title">General</span>
+        <div class="group-body">
+            <table class="prop-table">
+                <tr><th>Artfight role</th><td>{% if data.artfight_role %}<span class="role-chip role-c-{{ data.artfight_role }}">@{{ role_names.get(data.artfight_role, 'unknown role') }}</span>{% else %}not set{% endif %}</td></tr>
+                <tr><th>Points name</th><td>{{ data.points_name }}</td></tr>
+                <tr><th>Join button message</th><td>{% if data.join_message %}set, <a target="_blank" rel="noopener" href="https://discord.com/channels/{{ guild_id }}/{{ data.join_message[0] }}/{{ data.join_message[1] }}">view on Discord</a>{% else %}not set{% endif %}</td></tr>
+            </table>
+        </div>
+    </section>
+
+    <section class="group">
+        <span class="group-title">Channels</span>
+        <div class="group-body">
+            <table class="prop-table">
+                <tr><th>Prompts channel</th><td>{% if data.prompts_channel %}<a class="channel-chip" target="_blank" rel="noopener" href="https://discord.com/channels/{{ guild_id }}/{{ data.prompts_channel }}">#{{ role_channels.get(data.prompts_channel, 'channel') }}</a>{% else %}not set{% endif %}</td></tr>
+                <tr><th>Submissions channel</th><td>{% if data.submissions_channel %}<a class="channel-chip" target="_blank" rel="noopener" href="https://discord.com/channels/{{ guild_id }}/{{ data.submissions_channel }}">#{{ role_channels.get(data.submissions_channel, 'channel') }}</a>{% else %}not set{% endif %}</td></tr>
+            </table>
+        </div>
+    </section>
+</div>
+
+<section class="group teams-box">
+    <div class="group-title-bar">
+        <span>Teams</span>
+        <span class="title-actions">
+            {% if team_tables %}<span class="title-note">{{ team_total }} {{ data.points_name }} in total</span>{% endif %}
+            <a class="btn btn-small btn-secondary" href="/guild/{{ guild_id }}/artfight/teams">Manage teams</a>
+        </span>
+    </div>
+    <div class="group-body">
+        {% if team_tables|length >= 2 %}
+        {% set first = team_tables[0] %}{% set second = team_tables[1] %}
+        <div class="race">
+            <div class="race-ends">
+                {% for team in team_tables %}
+                {% if loop.last and not loop.first %}<span class="race-end race-end-right"><strong>{{ team.score }}</strong> <span class="role-c-{{ team.role_id }}">{{ team.name }}</span></span>
+                {% else %}<span class="race-end"><span class="role-c-{{ team.role_id }}">{{ team.name }}</span> <strong>{{ team.score }}</strong></span>{% endif %}
+                {% endfor %}
+            </div>
+            <div class="race-bar" role="img" aria-label="Share of all {{ data.points_name }}: {% for team in team_tables %}{{ team.name }} {{ team.score }}{{ ', ' if not loop.last }}{% endfor %}">
+                {% for team in team_tables %}<span class="race-seg role-bg-{{ team.role_id }} share-{{ team.role_id }}"></span>{% endfor %}
+            </div>
+            <div class="race-caption">
+                {% if first.lead %}<span class="role-c-{{ first.role_id }}">{{ first.name }}</span> leads by <strong>{{ first.lead }}</strong> {{ data.points_name }}{% if team_tables|length > 2 %} over <span class="role-c-{{ second.role_id }}">{{ second.name }}</span>{% endif %}
+                {% else %}Neck and neck, the top two are tied{% endif %}
+            </div>
+        </div>
+        {% endif %}
+
+        {% if team_tables %}
+        <div class="team-grid">
+            {% for team in team_tables %}
+            {% set top = team.members[0] if team.members else none %}
+            <a class="team-card role-b-{{ team.role_id }}" href="/guild/{{ guild_id }}/artfight/teams#{{ team.anchor }}">
+                <span class="team-card-head">
+                    <span class="rank-orb rank-{{ team.rank if team.rank <= 3 else 'n' }}">{{ team.rank }}</span>
+                    <span class="team-card-name">
+                        <span class="team-name role-c-{{ team.role_id }}">{{ team.name }}</span>
+                        <span class="team-members">{% if team.member_count == 0 %}no members yet{% elif team.member_count == 1 %}1 member{% else %}{{ team.member_count }} members{% endif %}</span>
+                    </span>
+                    <span class="team-score"><strong>{{ team.score }}</strong> {{ data.points_name }}</span>
+                </span>
+                <span class="team-meter"><span class="team-meter-fill role-bg-{{ team.role_id }} {{ team.bar }}"></span></span>
+                <span class="team-foot">
+                    <span class="team-top">{% if top %}Top: {{ top.display_name }}, {{ top.points }}{% else %}Nobody joined yet{% endif %}</span>
+                    <span class="team-gap">{% if team.rank == 1 and team.lead %}leads by {{ team.lead }}{% elif team.behind %}{{ team.behind }} behind{% elif team.rank == 1 and team_tables|length > 1 %}tied{% endif %}</span>
+                </span>
+            </a>
+            {% endfor %}
+        </div>
+        {% if team_tables|length == 1 %}<p class="field-help">Add a second team to start the fight.</p>{% endif %}
+        {% else %}
+        <div class="teams-empty">
+            <p>No teams yet. An artfight needs at least two.</p>
+            <a class="btn btn-small" href="/guild/{{ guild_id }}/artfight/teams#add-team">Add the first team</a>
+        </div>
+        {% endif %}
+    </div>
+</section>
+{% endblock %}

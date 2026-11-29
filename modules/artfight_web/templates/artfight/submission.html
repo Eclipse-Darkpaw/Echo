@@ -1,0 +1,56 @@
+{% extends 'layout.html' %}
+{% from 'artfight/_page.html' import page_head %}
+{% block title %}Submission #{{ piece.sid }} | {{ current_guild.name }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ plugin_static }}/artfight.css?v={{ asset_version }}">
+<link rel="stylesheet" href="/guild/{{ current_guild.id }}/artfight/preview.css">{% endblock %}
+{% block scripts %}<script src="{{ plugin_static }}/artfight.js?v={{ asset_version }}" defer></script>{% endblock %}
+{% block content %}
+{{ page_head(piece.title, '#' ~ piece.sid ~ ' · ' ~ ('day ' ~ piece.prompt_day if piece.prompt_day else 'unrelated art') ~ (' · ' ~ piece.when ~ ' UTC' if piece.when else '')) }}
+<p class="back-link"><a href="/guild/{{ guild_id }}/artfight/submissions">Back to all submissions</a></p>
+
+<div class="piece-detail">
+    <figure class="piece-figure">
+        <a href="{{ piece.image }}" target="_blank" rel="noopener"><img src="{{ piece.image }}" alt="{{ piece.title }}" data-piece-image></a>
+    </figure>
+
+    <div class="piece-side">
+        <section class="group role-b-{{ piece.role_id }} piece-facts">
+            <span class="group-title">About this piece</span>
+            <div class="group-body">
+                <table class="prop-table">
+                    <tr><th>Points</th><td><strong class="piece-points">{{ piece.points }}</strong> {{ points_name }}</td></tr>
+                    <tr><th>Team</th><td><span class="role-chip role-c-{{ piece.role_id }}">{{ piece.team }}</span></td></tr>
+                    <tr><th>{{ 'Artists' if piece.artists|length > 1 else 'Artist' }}</th><td>{% for artist in piece.artists %}{{ artist.name }}{% if piece.artists|length > 1 %} <span class="muted">({{ artist.points }}{{ ', submitted' if loop.first }})</span>{% endif %}{{ ', ' if not loop.last }}{% endfor %}</td></tr>
+                    <tr><th>Victims</th><td>{% for victim in piece.victims %}{{ victim.name }}{{ ', ' if not loop.last }}{% else %}none{% endfor %}</td></tr>
+                    <tr><th>Prompt</th><td>{% if piece.prompt_day %}Day {{ piece.prompt_day }}{% if piece.prompt %}: <em>{{ piece.prompt }}</em>{% endif %}{% else %}Unrelated art{% endif %}</td></tr>
+                    <tr><th>On Discord</th><td>{% if jump %}<a href="{{ jump }}" target="_blank" rel="noopener">The post</a>{% if thread_jump %}, <a href="{{ thread_jump }}" target="_blank" rel="noopener">the thread copy</a>{% endif %}{% else %}posted before bot kept message links{% endif %}</td></tr>
+                </table>
+            </div>
+        </section>
+
+        {% if is_admin %}
+        <form method="post" action="/guild/{{ guild_id }}/artfight/submissions/{{ piece.sid }}/points" class="group stack points-form">
+            <span class="group-title">Change the points</span>
+            <div class="group-body">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <div class="field">
+                    <label for="piece-points">What this piece is worth</label>
+                    <span class="num-input"><input type="number" id="piece-points" name="points" min="0" max="100000" value="{{ piece.points }}"><span class="num-unit">{{ points_name }}</span></span>
+                    <p class="field-help">{% if piece.artists|length > 1 %}{{ 'Split between the artists like a new submission, the submitter keeps what does not divide evenly.' if collab_mode == 'split' else 'Every artist gets this in full, like a new submission.' }} {% endif %}The artists' points and the team score follow{% if jump %}, and bot updates the Discord post{% endif %}.</p>
+                </div>
+                <div class="command-bar command-bar-inline"><button type="submit" class="btn">Save points</button></div>
+            </div>
+        </form>
+
+        <div class="danger-zone">
+            <span class="danger-text">Removing the piece takes its {{ piece.points }} {{ points_name }} off {{ 'the artists' if piece.artists|length > 1 else piece.artists[0].name }} and the team{% if jump %}, and deletes the Discord post{% endif %}.</span>
+            <form method="post" action="/guild/{{ guild_id }}/artfight/submissions/{{ piece.sid }}/remove" class="inline-form"
+                  data-confirm="Remove submission #{{ piece.sid }}? {{ piece.points }} {{ points_name }} come off the scores{{ ' and its Discord post is deleted' if jump }}. It cannot be undone." data-confirm-action="Remove submission">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="btn btn-small btn-danger">Remove submission</button>
+            </form>
+        </div>
+        {% endif %}
+    </div>
+</div>
+{% endblock %}

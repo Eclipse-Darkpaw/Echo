@@ -10,7 +10,10 @@ class Paths:
     artfight = f'{data_dir}/artfight.json'
     servers_warns = f'{data_dir}/warns.json'
     truth_dare = f'{data_dir}/truthdare.json'
+    web_admin = f'{data_dir}/web_admin.json'
+    web_admin_sockets_dir = f'{data_dir}/web_admin_sockets'
     scam_log = f'{logs_dir}/scam.log'
+    web_admin_log = f'{logs_dir}/web_admin.log'
     
     @classmethod
     def get_ref_path(cls, user_id):

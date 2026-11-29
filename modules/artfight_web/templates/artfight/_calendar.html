@@ -1,0 +1,27 @@
+{#
+    Month grids covering the artfight period (from _schedule_calendar).
+    The configuration page redraws the same markup client side while the
+    dates are edited, so keep artfight.js renderCalendar in step.
+#}
+<div class="cal-gadget">
+    {% for month in calendar %}
+    <div class="cal-month">
+        <div class="cal-label">{{ month.label }}</div>
+        <table class="cal-grid">
+            <tr class="cal-dow"><th>S</th><th>M</th><th>T</th><th>W</th><th>T</th><th>F</th><th>S</th></tr>
+            {% for week in month.weeks %}
+            <tr>
+                {% for cell in week %}
+                <td class="cal-cell{% if cell.in %} cal-in{% endif %}{% if cell.today %} cal-today{% endif %}{% if cell.final %} cal-final{% endif %}{% if not cell.day %} cal-blank{% endif %}"{% if cell.final %} title="Last day: final results"{% elif cell.af_day %} title="Artfight day {{ cell.af_day }}"{% endif %}>
+                    {% if cell.day %}
+                    <span class="cal-daynum">{{ cell.day }}</span>
+                    {% if cell.af_day %}<span class="cal-afday">{{ cell.af_day }}</span>{% endif %}
+                    {% endif %}
+                </td>
+                {% endfor %}
+            </tr>
+            {% endfor %}
+        </table>
+    </div>
+    {% endfor %}
+</div>

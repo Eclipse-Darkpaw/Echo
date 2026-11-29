@@ -1,0 +1,56 @@
+{% extends 'layout.html' %}
+{% from 'artfight/_page.html' import page_head %}
+{% block title %}Artfight submissions | {{ current_guild.name }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ plugin_static }}/artfight.css?v={{ asset_version }}">
+<link rel="stylesheet" href="/guild/{{ current_guild.id }}/artfight/preview.css">{% endblock %}
+{% block scripts %}<script src="{{ plugin_static }}/artfight.js?v={{ asset_version }}" defer></script>{% endblock %}
+{% block content %}
+{{ page_head('Submissions', (total ~ ' pieces' if total != 1 else '1 piece') ~ (', ' ~ found ~ ' match' if (q or team or day) else '')) }}
+
+<form method="get" class="gallery-search" role="search">
+    <label class="sr-only" for="gallery-q">Search</label>
+    <input type="search" id="gallery-q" name="q" value="{{ q }}" maxlength="100" placeholder="Search titles, artists, victims, #id or a Discord message id">
+    <label class="sr-only" for="gallery-team">Team</label>
+    <select id="gallery-team" name="team" class="aero-select">
+        <option value="">All teams</option>
+        {% for name, role_id in teams %}<option value="{{ name }}"{% if team == name %} selected{% endif %}>{{ name }}</option>{% endfor %}
+    </select>
+    <label class="sr-only" for="gallery-day">Prompt day</label>
+    <select id="gallery-day" name="day" class="aero-select">
+        <option value="">All days</option>
+        {% for number in days %}<option value="{{ number }}"{% if day == number|string %} selected{% endif %}>Day {{ number }}</option>{% endfor %}
+        <option value="unrelated"{% if day == 'unrelated' %} selected{% endif %}>Unrelated art</option>
+    </select>
+    <button type="submit" class="btn">Search</button>
+    {% if q or team or day %}<a class="btn btn-secondary" href="?">Clear</a>{% endif %}
+</form>
+
+{% if pieces %}
+<div class="gallery-grid">
+    {% for piece in pieces %}
+    <a class="piece-card role-b-{{ piece.role_id }}" href="/guild/{{ guild_id }}/artfight/submissions/{{ piece.sid }}">
+        <span class="piece-image"><img src="{{ piece.image }}" alt="{{ piece.title }}" loading="lazy" data-piece-image></span>
+        <span class="piece-info">
+            <span class="piece-top"><strong class="piece-title">{{ piece.title }}</strong><span class="piece-id">#{{ piece.sid }}</span></span>
+            <span class="piece-by role-c-{{ piece.role_id }}">{{ piece.artists|map(attribute='name')|join(', ') }}</span>
+            <span class="piece-meta">{% if piece.prompt_day %}Day {{ piece.prompt_day }}{% else %}Unrelated{% endif %} · <strong>{{ piece.points }}</strong> {{ points_name }}{% if piece.victims %} · {{ piece.victims|length }} victim{{ '' if piece.victims|length == 1 else 's' }}{% endif %}</span>
+        </span>
+    </a>
+    {% endfor %}
+</div>
+{% if pages > 1 %}
+<nav class="pager" aria-label="Pages">
+    {% set base = '?q=' ~ q|urlencode ~ '&team=' ~ team|urlencode ~ '&day=' ~ day|urlencode ~ '&page_number=' %}
+    {% if page_number > 1 %}<a class="btn btn-small btn-secondary" href="{{ base }}{{ page_number - 1 }}">Previous</a>{% endif %}
+    <span>Page {{ page_number }} of {{ pages }}</span>
+    {% if page_number < pages %}<a class="btn btn-small btn-secondary" href="{{ base }}{{ page_number + 1 }}">Next</a>{% endif %}
+</nav>
+{% endif %}
+{% else %}
+<div class="gallery-empty">
+    {% if total %}<p>Nothing matches. Search for part of a title, a name, <code>#12</code> or a Discord message id.</p>
+    {% else %}<p>No submissions yet. They show up here as soon as members submit with <code>/artfight submit</code>.</p>{% endif %}
+</div>
+{% endif %}
+<p class="field-help gallery-note">Images are shown straight from Discord.{% if is_admin %} Open a piece to change its points or remove it.{% endif %}</p>
+{% endblock %}

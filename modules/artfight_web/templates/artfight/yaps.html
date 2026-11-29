@@ -1,0 +1,25 @@
+{% extends 'layout.html' %}
+{% from 'artfight/_page.html' import page_head %}
+{% from 'artfight/_days.html' import day_editor with context %}
+{% from 'artfight/_discord.html' import chat_preview %}
+{% block title %}Artfight yaps | {{ current_guild.name }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ plugin_static }}/artfight.css?v={{ asset_version }}">
+<link rel="stylesheet" href="/guild/{{ current_guild.id }}/artfight/preview.css">{% endblock %}
+{% block scripts %}<script src="{{ plugin_static }}/artfight.js?v={{ asset_version }}" defer></script>{% endblock %}
+{% block content %}
+{{ page_head('Daily yaps', written ~ ' of ' ~ content_days ~ ' days written, the rest use the default yap') }}
+
+{% call day_editor('yaps', 'yap', days, active_day, limit, mention_roles,
+                      'Say something before the prompt drops', 'Default yap',
+                      'The artfight role is pinged automatically. Emptying a day brings back the default yap.',
+                      guild_id) %}
+        <div class="vista-window">
+            <div class="vista-titlebar"><span class="vista-title">Live preview</span><span class="vista-controls"><span class="vc-min"></span><span class="vc-max"></span><span class="vc-close"></span></span></div>
+            <div class="discord-channel-bar"><span class="aero-hash">#</span>{{ channel_name or 'prompts channel' }}</div>
+            <div id="live-preview" data-preview-kind="yap" data-preview-url="/guild/{{ guild_id }}/artfight/yaps/render">
+                {% if active_cell.final %}<p class="discord-empty">On the last day bot posts the final results instead of a yap.</p>{% else %}{{ chat_preview(preview_bot, preview_segments, preview_time) }}{% endif %}
+            </div>
+        </div>
+        <p class="preview-note">Follows the day you are editing as you type. The mention follows the saved role.</p>
+    {% endcall %}
+{% endblock %}

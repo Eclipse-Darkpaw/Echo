@@ -1,6 +1,10 @@
-discord
 python-dotenv
 spacy
 watchdog
 filelock
 discord-py
+fastapi
+uvicorn[standard]
+jinja2
+itsdangerous
+python-multipart

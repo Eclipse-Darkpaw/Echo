@@ -1,0 +1,75 @@
+{#
+    The live parts of the scoring page. Rendered with the page and again
+    by /scoring/calculate (as JSON) while the rules are edited, so the
+    numbers always come from the bot's own scoring code.
+#}
+
+{% macro formula_view(tokens) -%}
+<div class="formula" aria-label="The formula">
+    {%- for token in tokens -%}
+    {%- if token.value is defined -%}
+    <span class="ft ft-var fg-{{ token.group }} has-value"><span class="ft-val">{{ token.value }}</span><span class="ft-name">{{ token.text }}</span></span>
+    {%- else -%}
+    <span class="ft ft-{{ token.kind }}{% if token.group %} fg-{{ token.group }}{% endif %}">{{ token.text }}</span>
+    {%- endif -%}
+    {%- endfor -%}
+</div>
+{%- endmacro %}
+
+{% macro calculator_result(calc, points_name) %}
+{% if calc.error %}
+<p class="calc-error"><span class="state-icon state-bad sm" aria-hidden="true"></span> {{ calc.error }}</p>
+{% else %}
+<div class="calc-total">
+    <span class="calc-num" data-calc-final>{{ calc.final }}</span>
+    <span class="calc-unit">{{ points_name }}{% if calc.shares %} for the team{% endif %}</span>
+</div>
+{% if calc.shares %}
+<div class="calc-shares">
+    {% for share in calc.shares %}<span class="share-chip"><span class="share-who">{{ 'Submitter' if loop.first else 'Artist ' ~ loop.index }}</span><strong>{{ share }}</strong></span>{% endfor %}
+</div>
+{% if calc.team_total != calc.final %}<p class="calc-note">Every artist earns the full score, so the team gets {{ calc.team_total }}.</p>{% endif %}
+{% endif %}
+<div class="calc-steps">
+    <div class="calc-step"><span class="step-label">The formula with these numbers</span>{{ formula_view(calc.tokens) }}</div>
+    <div class="calc-step calc-equals"><span class="step-label">Comes to</span><strong>{{ calc.raw }}</strong>{% if calc.rounding_note %} <span class="calc-note">{{ calc.rounding_note }}</span>{% endif %}</div>
+    {% if calc.clamped %}<div class="calc-step calc-warn">Below 0 counts as 0.</div>{% endif %}
+    {% if calc.over_cap %}<div class="calc-step calc-warn">Bot would refuse this piece: at most {{ calc.cap }} characters on that day.</div>{% endif %}
+</div>
+{% endif %}
+{% endmacro %}
+
+{% macro examples(examples, points_name) %}
+{% for example in examples %}
+<article class="example">
+    <h3 class="example-title">{{ example.title }}</h3>
+    <p class="example-story">{{ example.story }}</p>
+    {% if example.error %}
+    <p class="calc-error">{{ example.error }}</p>
+    {% else %}
+    <ul class="example-inputs">{% for item in example.inputs %}<li>{{ item }}</li>{% endfor %}</ul>
+    {{ formula_view(example.tokens) }}
+    <div class="example-result">
+        <span>= {{ example.raw }}</span>
+        {% if example.rounding_note %}<span class="calc-note">{{ example.rounding_note }}</span>{% endif %}
+        <span class="example-final"><strong>{{ example.final }}</strong> {{ points_name }}</span>
+    </div>
+    {% if example.shares %}
+    <div class="calc-shares">{% for share in example.shares %}<span class="share-chip"><span class="share-who">{{ 'Submitter' if loop.first else 'Artist ' ~ loop.index }}</span><strong>{{ share }}</strong></span>{% endfor %}</div>
+    {% endif %}
+    {% endif %}
+</article>
+{% endfor %}
+{% endmacro %}
+
+{% macro bonus_strip(duration, bonus_days, rules) %}
+<div class="bonus-strip" aria-label="Bonus days">
+    {% for day in range(1, [duration, 31]|min + 1) %}
+    <span class="bonus-day{{ ' is-bonus' if day in bonus_days }}" title="{{ 'Day ' ~ day ~ (', bonus day' if day in bonus_days else '') }}">
+        <span class="bd-num">{{ day }}</span>{% if day in bonus_days %}<span class="bd-mult">&times;{{ rules.bonus_multiplier|int if rules.bonus_multiplier == rules.bonus_multiplier|int else rules.bonus_multiplier }}</span>{% endif %}
+    </span>
+    {% endfor %}
+    {% if duration > 31 %}<span class="bonus-more">and {{ duration - 31 }} more days</span>{% endif %}
+</div>
+{% if not bonus_days %}<p class="field-help">No bonus days in this artfight.</p>{% endif %}
+{% endmacro %}

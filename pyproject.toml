@@ -1,6 +1,6 @@
 [project]
 name = "Echo"
-version = "5.0.1"
+version = "5.2.0"
 description = "A collection of discord bots for moderation, reference sheet management, and scam prevention."
 authors = [
     {name = "Autumn", email = "github-public@autumna1equin0x.pet"}
@@ -12,12 +12,16 @@ maintainers = [
 readme = "README.md"
 requires-python = ">= 3.14"
 dependencies = [
-    'discord',
     "python-dotenv",
     "spacy",
     "watchdog",
     "filelock",
-    "discord-py"
+    "discord-py",
+    "fastapi",
+    "uvicorn[standard]",
+    "jinja2",
+    "itsdangerous",
+    "python-multipart"
 ]
 
 [build-system]

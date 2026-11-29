@@ -1,0 +1,284 @@
+{% extends 'layout.html' %}
+{% from 'artfight/_page.html' import page_head, state_icon %}
+{% block title %}Artfight config | {{ current_guild.name }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ plugin_static }}/artfight.css?v={{ asset_version }}">
+<link rel="stylesheet" href="/guild/{{ current_guild.id }}/artfight/preview.css">{% endblock %}
+{% block scripts %}
+<script src="/static/tz.js?v={{ asset_version }}" defer></script>
+<script src="{{ plugin_static }}/artfight.js?v={{ asset_version }}" defer></script>
+{% endblock %}
+{% block content %}
+{{ page_head('Artfight configuration', summary.headline) }}
+
+{% set problems = checks|rejectattr('level', 'equalto', 'ok')|list %}
+{% set passed = checks|selectattr('level', 'equalto', 'ok')|list %}
+{% set worst = 'bad' if problems|selectattr('level', 'equalto', 'bad')|list else ('warn' if problems else 'ok') %}
+<section class="action-center ac-{{ worst }}">
+    <div class="ac-head">
+        <span class="ac-flag state-{{ worst }}" aria-hidden="true"></span>
+        <div>
+            <h2 class="ac-title">{% if worst == 'ok' %}Artfight is ready to run >:3{% elif worst == 'bad' %}Artfight is not ready mate{% else %}Artfight runs, but you gotta lift ya fat chud ass and set a few more things up{% endif %}</h2>
+            <p class="ac-sub">{{ passed|length }} of {{ checks|length }} checks pass</p>
+        </div>
+    </div>
+    {% if problems %}
+    <ul class="ac-list">
+        {% for check in problems %}
+        <li class="ac-row ac-row-{{ check.level }}">
+            {{ state_icon(check.level) }}
+            <span class="ac-text"><strong>{{ check.title }}</strong>{% if check.detail %}<span>{{ check.detail }}</span>{% endif %}</span>
+            {% if check.href %}<a class="btn btn-small btn-secondary" href="{{ check.href }}">{{ check.action }}</a>{% endif %}
+        </li>
+        {% endfor %}
+    </ul>
+    {% endif %}
+    {% if passed %}
+    <div class="ac-passed">
+        {% for check in passed %}<span class="ac-ok">{{ state_icon('ok', small=True) }}{{ check.title }}</span>{% endfor %}
+    </div>
+    {% endif %}
+</section>
+
+<div class="two-col">
+    <div class="control-col">
+        <form method="post" action="/guild/{{ guild_id }}/artfight/config" class="stack" id="config-form" data-dirty-track>
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+            <section class="group" id="section-general">
+                <span class="group-title">General</span>
+                <div class="group-body">
+                    <div class="field-row">
+                        <div class="field">
+                            <label for="artfight_role">Artfight role</label>
+                            <select id="artfight_role" name="artfight_role" class="aero-select" data-role-select>
+                                <option value="">(not set)</option>
+                                {% for role in roles if (role.pickable and role.id not in data.teams.values()) or role.id == data.artfight_role %}
+                                <option value="{{ role.id }}" data-role
+                                    {% if role.access.members is not none %}data-members="{{ role.access.members }}"{% endif %}
+                                    {% if role.access.assignable is not none %}data-assignable="{{ 1 if role.access.assignable else 0 }}" data-problem="{{ role.access.assign_problem }}"{% endif %}
+                                    {% if role.access.pingable is not none %}data-pingable="{{ 1 if role.access.pingable else 0 }}"{% endif %}
+                                    {% if data.artfight_role == role.id %}selected{% endif %}>{{ role.name }}</option>
+                                {% endfor %}
+                            </select>
+                            <p class="field-help">Every participant gets it. It is pinged daily and colors the embeds. Team roles are left out.</p>
+                        </div>
+                        <div class="field">
+                            <label for="points_name">Points name</label>
+                            <input type="text" id="points_name" name="points_name" value="{{ data.points_name }}" maxlength="40" data-points-input>
+                            <p class="field-help">Reads as <span class="points-sample"><strong>185</strong> <span data-points-sample>{{ data.points_name }}</span></span> in the standings.</p>
+                        </div>
+                    </div>
+
+                    {% set selected_role = roles|selectattr('id', 'equalto', data.artfight_role)|first %}
+                    <div class="role-card" data-role-card{% if not selected_role %} hidden{% endif %}>
+                        <span class="role-card-pill{% if selected_role %} role-c-{{ selected_role.id }}{% endif %}" data-role-pill>@{{ selected_role.name if selected_role else '' }}</span>
+                        <ul class="role-card-facts">
+                            <li data-fact="members"{% if not selected_role or selected_role.access.members is none %} hidden{% endif %}>{% if selected_role and selected_role.access.members is not none %}{{ selected_role.access.members }} member{{ '' if selected_role.access.members == 1 else 's' }} have it{% endif %}</li>
+                            <li data-fact="assign"{% if not selected_role or selected_role.access.assignable is none %} hidden{% endif %}>
+                                {% if selected_role and selected_role.access.assignable %}{{ state_icon('ok', small=True) }}<span>Bot can give it out</span>{% elif selected_role and selected_role.access.assignable is not none %}{{ state_icon('bad', small=True) }}<span>Bot cannot give it out, {{ selected_role.access.assign_problem }}</span>{% endif %}
+                            </li>
+                            <li data-fact="ping"{% if not selected_role or selected_role.access.pingable is none %} hidden{% endif %}>
+                                {% if selected_role and selected_role.access.pingable %}{{ state_icon('ok', small=True) }}<span>The daily ping notifies its members</span>{% elif selected_role and selected_role.access.pingable is not none %}{{ state_icon('warn', small=True) }}<span>The ping reaches nobody, the role is not mentionable</span>{% endif %}
+                            </li>
+                        </ul>
+                    </div>
+                </div>
+            </section>
+
+            <section class="group config-schedule" id="section-schedule">
+                <span class="group-title">Schedule</span>
+                <div class="group-body">
+                    <div class="field-row field-row-3">
+                        <div class="field">
+                            <label for="start_date">Start date (UTC)</label>
+                            <input type="date" id="start_date" name="start_date" value="{{ data.start_date or '' }}" data-start-date>
+                        </div>
+                        <div class="field">
+                            <label for="end_date">End date (UTC)</label>
+                            <input type="date" id="end_date" name="end_date" value="{{ data.end_date or '' }}" data-end-date>
+                        </div>
+                        <div class="field">
+                            <label for="prompt_time">Prompt time (UTC)</label>
+                            <input type="time" id="prompt_time" name="prompt_time" value="{{ data.prompt_time or '' }}" min="00:30" data-prompt-time aria-describedby="prompt-local">
+                            <p class="field-help">00:30 UTC or later.</p>
+                            <p class="field-help prompt-local" id="prompt-local" data-prompt-local>{% if data.prompt_time %}{{ data.prompt_time }} UTC{% else %}Pick a time in UTC, its local time shows here.{% endif %}</p>
+                        </div>
+                    </div>
+                    <p class="schedule-summary" data-schedule-summary>{% if data.duration %}{{ data.duration }} days, {{ data.start_date }} to {{ data.end_date }}{% else %}Pick a start and an end date to schedule the artfight.{% endif %}</p>
+
+                    <div class="schedule-grid">
+                        <div class="calendar-wrap" data-live-calendar>
+                            {% if calendar %}{% include 'artfight/_calendar.html' %}{% else %}<p class="muted cal-empty">The calendar appears once both dates are set.</p>{% endif %}
+                        </div>
+                        <div class="day-timeline" data-timeline>
+                            <div class="tl-title">What bot posts every day</div>
+                            <ol class="tl-track">
+                                {% for step in timeline %}
+                                <li class="tl-step tl-{{ step.key }}" data-offset="{{ step.offset }}">
+                                    <span class="tl-dot" aria-hidden="true"></span>
+                                    <span class="tl-time"><strong data-tl-local>{{ step.time or '--:--' }}</strong> <span class="tl-utc" data-tl-utc>{{ step.time or '--:--' }} UTC</span></span>
+                                    <span class="tl-label">{{ step.label }}</span>
+                                    <span class="tl-detail">{{ step.detail }}</span>
+                                </li>
+                                {% endfor %}
+                            </ol>
+                        </div>
+                    </div>
+
+                    <div class="map-wrap" data-live-map>
+                        {% set utc = data.prompt_time or '--:--' %}
+                        {% include 'artfight/_tzmap.html' %}
+                    </div>
+                </div>
+            </section>
+
+            <section class="group" id="section-channels">
+                <span class="group-title">Channels</span>
+                <div class="group-body">
+                    <div class="field-row">
+                        {% for field, label, help in (('prompts_channel', 'Prompts channel', 'Prompts, standings, yaps and the final results.'), ('submissions_channel', 'Submissions channel', 'Where submitted art gets posted.')) %}
+                        <div class="field">
+                            <label for="{{ field }}">{{ label }}</label>
+                            <select id="{{ field }}" name="{{ field }}" class="aero-select" data-channel-select="{{ field }}">
+                                <option value="">(not set)</option>
+                                {% for group in channel_groups %}
+                                {% if group.name %}<optgroup label="{{ group.name }}">{% endif %}
+                                {% for channel in group.channels %}
+                                <option value="{{ channel.id }}" data-channel{% if channel.missing %} data-missing="{{ channel.missing|join(', ') }}"{% endif %} {% if data[field] == channel.id %}selected{% endif %}>{{ channel.name }}</option>
+                                {% endfor %}
+                                {% if group.name %}</optgroup>{% endif %}
+                                {% endfor %}
+                            </select>
+                            <p class="field-help">{{ help }}</p>
+                        </div>
+                        {% endfor %}
+                    </div>
+
+                    <div class="thread-settings">
+                        <label class="choice-row"><input type="checkbox" name="thread_enabled" value="1"{% if thread.enabled %} checked{% endif %}><span><strong>Also post every submission in a thread</strong> the bot makes the thread and keeps it up to date as long as the channel is open</span></label>
+                        <div class="field-row">
+                            <div class="field">
+                                <label for="thread_name">Thread name</label>
+                                <input type="text" id="thread_name" name="thread_name" maxlength="100" value="{{ thread.name }}">
+                            </div>
+                            <div class="field">
+                                <label class="choice-row thread-notify"><input type="checkbox" name="thread_notify" value="1"{% if thread.notify %} checked{% endif %}><span>Mention the artists and victims again in the thread copy (they get a second notification). Off: their names show without a ping.</span></label>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="channel-map" data-channel-map>
+                        <div class="cm-head">Where bot posts in {{ current_guild.name }}</div>
+                        <div class="cm-list">
+                            {% for group in channel_groups %}
+                            {% if group.name %}<div class="cm-category">{{ group.name }}</div>{% endif %}
+                            {% for channel in group.channels %}
+                            {% set is_prompts = data.prompts_channel == channel.id %}
+                            {% set is_submissions = data.submissions_channel == channel.id %}
+                            <div class="cm-channel{% if is_prompts or is_submissions %} is-picked{% endif %}{% if channel.missing %} is-blocked{% endif %}" data-cm-channel="{{ channel.id }}">
+                                <span class="cm-hash" aria-hidden="true">#</span>
+                                <span class="cm-name">{{ channel.name }}</span>
+                                <span class="cm-tag cm-tag-prompts" data-cm-tag="prompts_channel"{% if not is_prompts %} hidden{% endif %}>daily posts</span>
+                                <span class="cm-tag cm-tag-submissions" data-cm-tag="submissions_channel"{% if not is_submissions %} hidden{% endif %}>submissions</span>
+                                {% if channel.missing %}<span class="cm-blocked" title="Bot is missing: {{ channel.missing|join(', ') }}">cannot post</span>{% endif %}
+                            </div>
+                            {% endfor %}
+                            {% endfor %}
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <div class="command-bar">
+                <p class="command-note">Empty fields clear their setting, clearing both dates unschedules the artfight.</p>
+                <button type="submit" class="btn">Save configuration</button>
+            </div>
+        </form>
+
+        <form method="post" action="/guild/{{ guild_id }}/artfight/config/join" class="stack" id="join-form" data-join-form>
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            {% from 'artfight/_discord.html' import avatar, head %}
+            <section class="group" id="section-join">
+                <div class="group-title-bar">
+                    <span>Join message</span>
+                    <span class="title-note">{% if data.join_message %}posted, <a target="_blank" rel="noopener" href="https://discord.com/channels/{{ guild_id }}/{{ data.join_message[0] }}/{{ data.join_message[1] }}">view on Discord</a>{% else %}not posted yet{% endif %}</span>
+                </div>
+                <div class="group-body">
+                    <p class="field-help">A message with join buttons that changes with the artfight: members pick their team before the start, after it bot puts them on a team, and from the closing day joining is over. Bot edits the message by itself at every change.</p>
+                    <div class="field-row">
+                        <div class="field">
+                            <label for="join_channel">Channel</label>
+                            <select id="join_channel" name="join_channel" class="aero-select">
+                                <option value="">(pick a channel)</option>
+                                {% for group in channel_groups %}
+                                {% if group.name %}<optgroup label="{{ group.name }}">{% endif %}
+                                {% for channel in group.channels %}
+                                <option value="{{ channel.id }}" data-channel{% if channel.missing %} data-missing="{{ channel.missing|join(', ') }}"{% endif %} {% if join_channel == channel.id %}selected{% endif %}>{{ channel.name }}</option>
+                                {% endfor %}
+                                {% if group.name %}</optgroup>{% endif %}
+                                {% endfor %}
+                            </select>
+                            <p class="field-help">{% if data.join_message %}In the same channel bot updates the message, another channel moves it.{% else %}Usually an announcements or info channel.{% endif %}</p>
+                        </div>
+                        <div class="field">
+                            <label for="close_day">Joining closes on day</label>
+                            <input type="number" id="close_day" name="close_day" min="0" max="{{ data.duration or 62 }}" value="{{ join.close_day }}" data-close-day>
+                            <p class="field-help">At that day's prompt. 0 keeps joining open until the end.</p>
+                        </div>
+                    </div>
+
+                    <div class="join-phases" role="tablist" aria-label="Phases">
+                        {% set open_phase = join.now or 'before' %}
+                        {% for phase in join.phases %}
+                        <button type="button" class="join-phase{{ ' is-active' if phase.key == open_phase }}{{ ' is-now' if phase.key == join.now }}" data-join-tab="{{ phase.key }}" role="tab" aria-selected="{{ 'true' if phase.key == open_phase else 'false' }}">
+                            <strong>{{ phase.label }}</strong><span data-phase-starts="{{ phase.key }}">{{ phase.starts }}</span>{% if phase.key == join.now %}<em>now</em>{% endif %}
+                        </button>
+                        {% endfor %}
+                    </div>
+                    {% for phase in join.phases %}
+                    <div class="join-pane{{ ' is-active' if phase.key == open_phase }}" data-join-pane="{{ phase.key }}" role="tabpanel">
+                        <label for="join_{{ phase.key }}">Text {{ phase.label|lower }}</label>
+                        <textarea id="join_{{ phase.key }}" name="join_{{ phase.key }}" class="cell-input" rows="3" maxlength="4000" data-autogrow data-join-text="{{ phase.key }}">{{ phase.text }}</textarea>
+                        <p class="field-help">{% if phase.key == 'closed' %}{{ '{{close_day}}' }} becomes the closing day. {% endif %}Empty uses the default text.</p>
+                        <div class="join-preview" aria-label="How it looks">
+                            <div class="discord-stage">
+                                <div class="discord-message">
+                                    {{ avatar(preview_bot) }}
+                                    <div class="discord-message-content">
+                                        {{ head(preview_bot, None) }}
+                                        <div class="discord-embed join-embed join-{{ phase.key }}"><div class="discord-embed-desc"><span class="discord-md" data-join-preview="{{ phase.key }}">{{ phase.text|replace('{{close_day}}', join.close_day|string)|dmarkdown }}</span></div></div>
+                                        <div class="discord-buttons">
+                                            {% if phase.key == 'before' %}
+                                            {% for name, role_id in join.teams %}<span class="discord-button is-blurple">Join {{ role_names.get(role_id, name) }}</span>{% endfor %}
+                                            <span class="discord-button">Surprise me!</span>
+                                            {% elif phase.key == 'started' %}
+                                            <span class="discord-button">Join a random team</span>
+                                            {% else %}
+                                            <span class="discord-button is-off">{{ 'Joining closed' if phase.key == 'closed' else 'Artfight has ended' }}</span>
+                                            {% endif %}
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    {% endfor %}
+                    <div class="command-bar command-bar-inline"><button type="submit" class="btn">{{ 'Save and update the join message' if data.join_message else 'Save and post the join message' }}</button></div>
+                </div>
+            </section>
+        </form>
+    </div>
+
+    <aside class="preview-col">
+        <div class="vista-window">
+            <div class="vista-titlebar"><span class="vista-title">Live preview, the daily standings</span><span class="vista-controls"><span class="vc-min"></span><span class="vc-max"></span><span class="vc-close"></span></span></div>
+            {% set prompts_channel_name = (channel_groups|map(attribute='channels')|sum(start=[]))|selectattr('id', 'equalto', data.prompts_channel)|map(attribute='name')|first %}
+            <div class="discord-channel-bar"><span class="aero-hash">#</span>{{ prompts_channel_name or 'prompts channel' }}</div>
+            <div id="live-preview" data-preview-kind="status" data-preview-url="/guild/{{ guild_id }}/artfight/status/render">
+                {% with messages=preview_messages, bot=preview_bot, time=preview_time %}{% include 'artfight/_messages_fragment.html' %}{% endwith %}
+            </div>
+        </div>
+        <p class="preview-note">Posted 5 minutes before each prompt, from day 2 until the day before the last, with the saved scores. The points name follows your typing, the wording is set on the <a href="/guild/{{ guild_id }}/artfight/results">Results</a> page.</p>
+    </aside>
+</div>
+{% endblock %}

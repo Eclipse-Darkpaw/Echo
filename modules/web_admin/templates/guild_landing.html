@@ -1,0 +1,89 @@
+{% extends 'layout.html' %}
+{% block title %}{{ current_guild.name }}{% endblock %}
+{% block content %}
+<div class="page-head">
+    <div class="head-left">
+        <h1 class="page-title">{{ current_guild.name }}</h1>
+        <p class="subtitle">{{ 'What Echo can do in this server' if access_level == 'admin' else 'What you can open in this server' }}</p>
+    </div>
+</div>
+
+<div class="home-grid{{ ' is-member' if access_level != 'admin' }}">
+    <section class="home-apps" aria-labelledby="apps-title">
+        <h2 class="section-title" id="apps-title">Apps</h2>
+        {% for app in apps %}
+        <article class="app-tile{{ '' if app.set_up else ' is-off' }}">
+            {% set app_href = app.href if access_level == 'admin' else app.href_member %}
+            <a class="app-icon" href="{{ app_href }}" tabindex="-1" aria-hidden="true">
+                {% if app.icon_url %}<img src="{{ app.icon_url }}?v={{ asset_version }}" alt="">{% else %}<span class="app-mono">{{ app.name[:1] }}</span>{% endif %}
+            </a>
+            <div class="app-body">
+                <a class="app-title" href="{{ app_href }}">{{ app.name }}</a>
+                {% if app.description %}<p class="app-desc">{{ app.description }}</p>{% endif %}
+                {% if app.set_up and access_level != 'admin' %}
+                <ul class="app-links">
+                    {% for page_link in app.pages %}<li><a href="{{ page_link.href }}">{{ page_link.label }}</a></li>{% endfor %}
+                </ul>
+                {% elif app.set_up %}
+                <p class="app-status">
+                    {% if app.summary.alerts %}
+                    <span class="state-icon state-{{ app.summary.alerts_level or 'warn' }} sm" aria-hidden="true"></span>
+                    <span>{{ app.summary.headline }}. <a href="{{ app.summary.alerts_href or app.href }}">{{ app.summary.alerts }} thing{{ 's need' if app.summary.alerts != 1 else ' needs' }} attention</a></span>
+                    {% else %}
+                    <span class="state-icon state-ok sm" aria-hidden="true"></span>
+                    <span>{{ app.summary.headline or 'Set up' }}</span>
+                    {% endif %}
+                </p>
+                <ul class="app-links">
+                    {% for page_link in app.pages %}<li><a href="{{ page_link.href }}">{{ page_link.label }}</a></li>{% endfor %}
+                </ul>
+                {% else %}
+                <p class="app-status"><span class="state-icon state-warn sm" aria-hidden="true"></span><span>Not set up in this server yet</span></p>
+                <a class="btn btn-small" href="{{ app.href }}">Set up {{ app.name }}</a>
+                {% endif %}
+            </div>
+        </article>
+        {% else %}
+        <p class="muted">No apps are installed in this panel.</p>
+        {% endfor %}
+        {% if access_level == 'admin' %}
+        <div class="app-slot">
+            <span class="app-slot-icon" aria-hidden="true"></span>
+            <div class="app-body">
+                <span class="app-slot-title">Room for more apps</span>
+                <p class="app-desc">Apps come from Echo's modules. When another module gains web pages, it shows up here as its own app.</p>
+            </div>
+        </div>
+        {% endif %}
+    </section>
+
+    {% if guild %}
+    <aside class="group server-card" aria-label="This server">
+        <span class="group-title">This server</span>
+        <div class="group-body">
+            <div class="server-card-head">
+                {% if guild.icon_url %}<img class="server-icon" src="{{ guild.icon_url }}" alt="">{% else %}<span class="server-mono hue-{{ guild.id % 12 }}">{{ guild.name[:1]|upper }}</span>{% endif %}
+                <span class="server-card-name">{{ guild.name }}</span>
+            </div>
+            <table class="prop-table">
+                {% if guild.members is not none %}<tr><th>Members</th><td>{{ guild.members }}</td></tr>{% endif %}
+                <tr><th>Text channels</th><td>{{ guild.channels }}</td></tr>
+                <tr><th>Roles</th><td>{{ guild.roles }}</td></tr>
+                <tr><th>Your access</th><td>{{ guild.access }}</td></tr>
+                {% if guild.bot_role %}<tr><th>Echo's highest role</th><td>@{{ guild.bot_role }}</td></tr>{% endif %}
+            </table>
+            {% if guild.bot_permissions %}
+            <div class="server-perms">
+                <div class="server-perms-title">What Echo may do here</div>
+                <ul class="check-list compact">
+                    {% for perm in guild.bot_permissions %}
+                    <li class="check-row"><span class="state-icon state-{{ 'ok' if perm.ok else 'off' }} sm" aria-hidden="true"></span><span class="check-name">{{ perm.label }}</span>{% if not perm.ok %}<span class="check-why">no</span>{% endif %}</li>
+                    {% endfor %}
+                </ul>
+            </div>
+            {% endif %}
+        </div>
+    </aside>
+    {% endif %}
+</div>
+{% endblock %}

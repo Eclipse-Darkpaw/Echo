@@ -1,5 +1,7 @@
 import discord
 
+from . import limits
+
 from repositories import ArtfightRepo
 from typing import Callable, Awaitable
 
@@ -12,8 +14,10 @@ def build_unregistered_members_embed(
     Builds an embed warning about members who have artfight team roles
     but are not registered in the bot's artfight data.
     
-    Last docstring edit: -FoxyHunter V4.4.0
-    Last method edit: -FoxyHunter V4.4.0
+    Stays inside Discord's embed limits (25 fields, 6000 characters).
+
+    Last docstring edit: -FoxyHunter V5.2.0
+    Last method edit: -FoxyHunter V5.2.0
     
     :param guild: The Discord guild
     :param unregistered_members: Dict mapping team_name -> list of unregistered members
@@ -30,21 +34,23 @@ def build_unregistered_members_embed(
         color=discord.Color.orange()
     )
 
-    for team_name, members in unregistered_members.items():
-        if members:
-            member_mentions = "\n".join(f"• {member.mention}" for member in members[:10])
-            if len(members) > 10:
-                member_mentions += f"\n... and {len(members) - 10} more"
-            
-            embed.add_field(
-                name=f"Team: {team_name} ({len(members)} unregistered)",
-                value=member_mentions,
-                inline=False
-            )
+    used = len(embed.title) + len(embed.description) + 60
+    teams_with_members = [(name, members) for name, members in unregistered_members.items() if members]
+    for index, (team_name, members) in enumerate(teams_with_members):
+        member_mentions = "\n".join(f"• {member.mention}" for member in members[:10])
+        if len(members) > 10:
+            member_mentions += f"\n... and {len(members) - 10} more"
+        name = f"Team: {team_name} ({len(members)} unregistered)"[:256]
+        left = len(teams_with_members) - index
+        if len(embed.fields) >= 24 or used + len(name) + len(member_mentions) > 5800:
+            embed.add_field(name=f"... and {left} more team(s)", value="Not listed to stay inside Discord's limits.", inline=False)
+            break
+        used += len(name) + len(member_mentions)
+        embed.add_field(name=name, value=member_mentions[:1024], inline=False)
 
     embed.set_footer(text="Use the buttons below to resolve this discrepancy.")
     
-    return embed
+    return limits.embed(embed)
 
 
 class UnregisteredMembersView(discord.ui.View):

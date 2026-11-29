@@ -1,0 +1,169 @@
+{% extends 'layout.html' %}
+{% from 'artfight/_page.html' import page_head, state_icon %}
+{% block title %}Artfight teams | {{ current_guild.name }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ plugin_static }}/artfight.css?v={{ asset_version }}">
+<link rel="stylesheet" href="/guild/{{ current_guild.id }}/artfight/preview.css">{% endblock %}
+{% block scripts %}<script src="{{ plugin_static }}/artfight.js?v={{ asset_version }}" defer></script>{% endblock %}
+{% block content %}
+{% macro members_label(count) %}{% if count == 0 %}no members yet{% elif count == 1 %}1 member{% else %}{{ count }} members{% endif %}{% endmacro %}
+{{ page_head('Teams & members', (team_tables|length ~ ' teams, ' ~ team_tables|sum(attribute='member_count') ~ ' members') if team_tables else 'No teams yet') }}
+
+<section class="group">
+    <div class="group-title-bar">
+        <span>Scoreboard <span class="title-note">in {{ points_name }}</span></span>
+        <a class="btn btn-small" href="#add-team" data-dialog-open="add-team"><span class="plus" aria-hidden="true"></span>Add team</a>
+    </div>
+    <div class="group-body">
+        {% if team_tables %}
+        <ol class="scoreboard">
+            {% for team in team_tables %}
+            <li>
+                <a class="score-row" href="#{{ team.anchor }}">
+                    <span class="rank-orb rank-{{ team.rank if team.rank <= 3 else 'n' }}">{{ team.rank }}</span>
+                    <span class="score-name role-c-{{ team.role_id }}">{{ team.name }}</span>
+                    <span class="score-bar"><span class="score-fill role-bg-{{ team.role_id }} {{ team.bar }}"></span></span>
+                    <span class="score-value"><strong>{{ team.score }}</strong></span>
+                    <span class="score-note">{{ members_label(team.member_count) }}{% if team.lead %}, leads by {{ team.lead }}{% elif team.behind %}, {{ team.behind }} behind{% elif team.lead == 0 and team.rank == 1 %}, tied{% endif %}</span>
+                </a>
+            </li>
+            {% endfor %}
+        </ol>
+        {% else %}
+        <div class="teams-empty">
+            <p>No teams yet. An artfight needs at least two.</p>
+            <a class="btn btn-small" href="#add-team" data-dialog-open="add-team">Add the first team</a>
+        </div>
+        {% endif %}
+    </div>
+</section>
+
+{% for team in team_tables %}
+<section class="group team-detail role-b-{{ team.role_id }}" id="{{ team.anchor }}" aria-labelledby="{{ team.anchor }}-title">
+    <div class="group-title-bar">
+        <span class="team-detail-title" id="{{ team.anchor }}-title">
+            <span class="rank-orb rank-{{ team.rank if team.rank <= 3 else 'n' }} sm">{{ team.rank }}</span>
+            <span class="role-c-{{ team.role_id }}">{{ team.name }}</span> <span class="title-note">@{{ role_names.get(team.role_id, 'unknown role') }}</span>
+        </span>
+        <span class="rank-note">{{ members_label(team.member_count) }}</span>
+    </div>
+    <div class="group-body">
+        <div class="team-top-row">
+            <div class="big-fact"><span class="big-num">{{ team.score }}</span><span class="big-unit">{{ points_name }}</span></div>
+            <form method="post" action="/guild/{{ guild_id }}/artfight/teams/score" class="stepper-form" data-stepper data-base="{{ team.score }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="team_name" value="{{ team.name }}">
+                <span class="stepper-label">Adjust the score</span>
+                <span class="stepper">
+                    <button type="button" class="step-btn" data-step="-10">-10</button>
+                    <button type="button" class="step-btn" data-step="-1">-1</button>
+                    <input type="number" name="delta" value="0" class="delta-input" min="-1000000" max="1000000" aria-label="Score change for {{ team.name }}">
+                    <button type="button" class="step-btn" data-step="1">+1</button>
+                    <button type="button" class="step-btn" data-step="10">+10</button>
+                </span>
+                <span class="stepper-result" data-stepper-result>stays at {{ team.score }}</span>
+                <button type="submit" class="btn btn-small">Apply</button>
+            </form>
+        </div>
+        {% if team.access and team.access.assignable is sameas false %}
+        <div class="inline-warn">{{ state_icon('bad', small=True) }}<span>Bot cannot give out this role, {{ team.access.assign_problem }}. New members cannot join.</span></div>
+        {% endif %}
+
+        {% if team.members %}
+        {% if team.members|length > 8 %}
+        <input type="search" class="list-filter" data-filter-list="{{ team.anchor }}-members" placeholder="Find a member" aria-label="Find a member of {{ team.name }}">
+        {% endif %}
+        <ul class="member-list" id="{{ team.anchor }}-members">
+            {% for member in team.members %}
+            <li class="member-row" data-filter-text="{{ member.display_name|lower }} {{ member.user_id }}">
+                <span class="orb orb-mono orb-sm hue-{{ member.hue }}" aria-hidden="true">{{ member.monogram }}</span>
+                <span class="member-main">
+                    <span class="member-name role-c-{{ team.role_id }}">{{ member.display_name }}</span>
+                    <span class="member-sub">{{ member.submissions }} submission{{ '' if member.submissions == 1 else 's' }}, id {{ member.user_id }}</span>
+                    <span class="member-bar"><span class="member-fill role-bg-{{ team.role_id }} {{ member.bar }}"></span></span>
+                </span>
+                <span class="member-points"><strong>{{ member.points }}</strong> {{ points_name }}</span>
+                <form method="post" action="/guild/{{ guild_id }}/artfight/teams/member-points" class="stepper-form compact" data-stepper data-base="{{ member.points }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <input type="hidden" name="team_name" value="{{ team.name }}">
+                    <input type="hidden" name="user_id" value="{{ member.user_id }}">
+                    <input type="number" name="delta" value="0" class="delta-input" min="-1000000" max="1000000" aria-label="Points change for {{ member.display_name }}">
+                    <button type="submit" class="btn btn-small">Apply</button>
+                </form>
+                <form method="post" action="/guild/{{ guild_id }}/artfight/teams/member-remove" class="inline-form"
+                      data-choice="Remove {{ member.display_name }} from {{ team.name }}?"
+                      data-choice-detail="Bot also takes their team role and the artfight role away on Discord."
+                      data-choice-field="points">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <input type="hidden" name="team_name" value="{{ team.name }}">
+                    <input type="hidden" name="user_id" value="{{ member.user_id }}">
+                    <input type="hidden" name="points" value="keep">
+                    <template data-choices>
+                        <button type="button" class="command-link" data-value="keep">
+                            <span class="cl-arrow" aria-hidden="true"></span>
+                            <span class="cl-text"><strong>Remove, keep their {{ member.points }} {{ points_name }}</strong><span>{{ team.name }} stays at {{ team.score }}.</span></span>
+                        </button>
+                        <button type="button" class="command-link" data-value="remove">
+                            <span class="cl-arrow" aria-hidden="true"></span>
+                            <span class="cl-text"><strong>Remove and take their {{ member.points }} {{ points_name }} off the team</strong><span>{{ team.name }} drops to {{ [team.score - member.points, 0]|max }}.</span></span>
+                        </button>
+                    </template>
+                    <button type="submit" class="btn btn-small btn-danger">Remove</button>
+                </form>
+            </li>
+            {% endfor %}
+        </ul>
+        {% else %}
+        <p class="muted">Nobody joined {{ team.name }} yet. Members join with the join button on Discord.</p>
+        {% endif %}
+
+        <div class="danger-zone">
+            <span class="danger-text">Removing the team deletes it with its {{ team.member_count }} member{{ '' if team.member_count == 1 else 's' }} and their points, and takes their roles away on Discord. It cannot be undone.</span>
+            <form method="post" action="/guild/{{ guild_id }}/artfight/teams/remove" class="inline-form" data-confirm="Remove the team {{ team.name }}? The team, its {{ team.member_count }} member{{ '' if team.member_count == 1 else 's' }} and their {{ team.score }} {{ points_name }} are deleted for good." data-confirm-action="Remove team">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="team_name" value="{{ team.name }}">
+                <button type="submit" class="btn btn-small btn-danger">Remove team</button>
+            </form>
+        </div>
+    </div>
+</section>
+{% endfor %}
+
+<div class="dialog-overlay page-dialog" id="add-team" role="dialog" aria-modal="true" aria-labelledby="add-team-title">
+    <form method="post" action="/guild/{{ guild_id }}/artfight/teams/add" class="task-dialog stack" data-add-team>
+        <div class="dialog-titlebar"><span class="dialog-title">Echo Web Admin</span><a class="wc wc-close" href="#" data-dialog-close aria-label="Close"></a></div>
+        <div class="dialog-body dialog-form">
+            <div class="dialog-text">
+                <h2 class="dialog-instruction" id="add-team-title">Add a team</h2>
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <div class="field">
+                    <label for="team_name">Team name</label>
+                    <input type="text" id="team_name" name="team_name" maxlength="32" data-team-name>
+                </div>
+                <div class="field">
+                    <label for="team_role">Team role</label>
+                    <select id="team_role" name="team_role" class="aero-select" data-team-role>
+                        <option value="">(pick a role)</option>
+                        {% for role in roles if role.pickable and role.id not in team_role_ids and role.id != artfight_role_id %}
+                        <option value="{{ role.id }}" data-role>{{ role.name }}</option>
+                        {% endfor %}
+                    </select>
+                    <p class="field-help">Members of this team get the role, it colors the team everywhere. Roles of other teams and the artfight role are left out.</p>
+                </div>
+                <div class="new-team-preview" aria-live="polite">
+                    <span class="preview-label">On the scoreboard</span>
+                    <span class="score-row is-preview">
+                        <span class="rank-orb rank-n">{{ team_tables|length + 1 }}</span>
+                        <span class="score-name" data-new-team-name>New team</span>
+                        <span class="score-bar"><span class="score-fill p-0" data-new-team-fill></span></span>
+                        <span class="score-value"><strong>0</strong></span>
+                    </span>
+                </div>
+            </div>
+        </div>
+        <div class="dialog-buttons">
+            <button type="submit" class="btn">Add team</button>
+            <a class="btn btn-secondary" href="#" data-dialog-close>Cancel</a>
+        </div>
+    </form>
+</div>
+{% endblock %}

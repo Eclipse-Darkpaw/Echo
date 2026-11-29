@@ -1,0 +1,36 @@
+{#
+    A run of bot messages, the way Discord groups them: the first one
+    with avatar, name and time, the following ones underneath. Built by
+    _preview_messages (routes.py), the text and embeds come from the same
+    renderer the bot posts with. Under the stage: the length of every
+    part against Discord's limits.
+#}
+{% from 'artfight/_discord.html' import avatar, head %}
+<div class="discord-stage">
+    {% for message in messages %}
+    <div class="discord-message{{ ' is-continued' if not loop.first }}">
+        {% if loop.first %}{{ avatar(bot) }}{% else %}<span class="discord-gutter" aria-hidden="true"></span>{% endif %}
+        <div class="discord-message-content">
+            {% if loop.first %}{{ head(bot, time) }}{% endif %}
+            {% if message.html %}<div class="discord-msg-body">{{ message.html }}</div>{% endif %}
+            {% if message.embed %}
+            <div class="discord-embed">
+                {% if message.embed.title %}<div class="discord-embed-title">{{ message.embed.title }}</div>{% endif %}
+                <div class="discord-embed-desc">{{ message.embed.html }}</div>
+            </div>
+            {% endif %}
+        </div>
+    </div>
+    {% else %}
+    <p class="discord-empty">Nothing would be posted.</p>
+    {% endfor %}
+</div>
+{% if messages and show_counts %}
+<ul class="preview-counts">
+    {% for message in messages %}{% set outer = loop %}
+    {% for count in message.counts %}
+    <li class="{{ 'is-over' if count.used > count.limit else ('is-near' if count.used > count.limit * 0.9 else '') }}">{% if messages|length > 1 %}Message {{ outer.index }}, {% endif %}{{ count.label }}: {{ count.used }} of {{ count.limit }}</li>
+    {% endfor %}
+    {% endfor %}
+</ul>
+{% endif %}

@@ -1,0 +1,217 @@
+{% extends 'layout.html' %}
+{% from 'artfight/_page.html' import page_head %}
+{% from 'artfight/_scoring_parts.html' import formula_view, calculator_result, examples as example_cards, bonus_strip %}
+{% block title %}Artfight scoring | {{ current_guild.name }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ plugin_static }}/artfight.css?v={{ asset_version }}">{% endblock %}
+{% block scripts %}<script src="{{ plugin_static }}/artfight.js?v={{ asset_version }}" defer></script>{% endblock %}
+{% macro number_field(key, unit='', step=None, hint='', times=False) %}
+{% set spec = numbers[key] %}
+<div class="field num-field">
+    <label for="r-{{ key }}">{{ spec[0] }}</label>
+    <span class="num-input">
+        <input type="number" id="r-{{ key }}" name="{{ key }}" value="{{ number(rules[key])|replace(',', '') }}" min="{{ spec[2] }}" max="{{ spec[3] }}" step="{{ step or (1 if spec[1] else 'any') }}" data-rule="{{ key }}"{% if not spec[1] %} {{ 'data-times-hint' if times else 'data-percent-hint' }}{% endif %}>
+        {% if unit %}<span class="num-unit">{{ unit }}</span>{% endif %}
+        {% if not spec[1] %}<span class="num-hint" data-hint-for="r-{{ key }}">{{ ('×' ~ number(rules[key])) if times else percent(rules[key]) }}</span>{% endif %}
+    </span>
+    {% if hint %}<p class="field-help">{{ hint }}</p>{% endif %}
+    {% if rules[key] != defaults[key] %}<p class="field-default">Default: {{ number(defaults[key]) }}</p>{% endif %}
+</div>
+{% endmacro %}
+{% block content %}
+{{ page_head('Scoring', 'How submissions earn ' ~ points_name) }}
+
+<form method="post" action="/guild/{{ guild_id }}/artfight/scoring" class="stack scoring-editor" id="scoring-form"
+      data-scoring-editor data-dirty-track data-reset-reload data-calc-url="/guild/{{ guild_id }}/artfight/scoring/calculate">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+    <ol class="pipeline" aria-label="How a score is made">
+        <li class="pipe-step"><span class="pipe-orb">1</span><strong>The piece</strong><span>Its type gives the base points, shading, background, ... add more.</span></li>
+        <li class="pipe-step"><span class="pipe-orb">2</span><strong>The characters</strong><span>Mixed characters are possible: other team is enemy, own team is friendly fire.</span></li>
+        <li class="pipe-step"><span class="pipe-orb">3</span><strong>Day and prompt</strong><span>Bonus days multiply, late and unrelated are less or nothing.</span></li>
+        <li class="pipe-step"><span class="pipe-orb">4</span><strong>The formula</strong><span>Turns all of that into one number, then it is rounded, never below 0.</span></li>
+        <li class="pipe-step"><span class="pipe-orb">5</span><strong>The team</strong><span>Collab artists share the points, the team score grows by the piece's points.</span></li>
+    </ol>
+
+    <div class="scoring-problems" data-problems{% if not problems %} hidden{% endif %} role="alert">
+        <strong>These rules cannot be used yet</strong>
+        <ul data-problem-list>{% for problem in problems %}<li>{{ problem }}</li>{% endfor %}</ul>
+    </div>
+
+    <div class="two-col">
+        <div class="control-col">
+            <section class="group" id="section-formula">
+                <div class="group-title-bar">
+                    <span>The formula</span>
+                    <button type="button" class="btn btn-small btn-secondary" data-formula-reset data-default="{{ defaults.formula }}">Reset to default</button>
+                </div>
+                <div class="group-body">
+                    <div class="formula-frame" data-formula-view>{{ formula_view(formula_tokens) }}</div>
+                    <div class="formula-legend" aria-hidden="true">
+                        <span class="lg-chip fg-piece">the piece</span><span class="lg-chip fg-chars">characters and artists</span><span class="lg-chip fg-mult">multipliers</span><span class="lg-chip fg-value">set values</span>
+                    </div>
+                    <label for="r-formula">Edit the formula</label>
+                    <textarea id="r-formula" name="formula" class="cell-input formula-area" rows="2" spellcheck="false" data-autogrow data-formula>{{ rules.formula }}</textarea>
+                    <div class="ph-chips" role="group" aria-label="Insert a variable">
+                        {% for name in variables %}<button type="button" class="ph-chip var-chip fg-{{ variable_groups[name] }}" data-insert="{{ name }}" data-for="r-formula" title="{{ variables[name] }}">{{ name }}</button>{% endfor %}
+                    </div>
+                    <p class="field-help">Use + &minus; &times; (*) &divide; (/), brackets, numbers and min(), max(), floor(), ceil(). The result is rounded (see Rounding) and never goes below 0.</p>
+                    <details class="ph-help">
+                        <summary>What every variable means</summary>
+                        <table class="var-table">
+                            <tr><th>Variable</th><th>Meaning</th><th>Comes from</th></tr>
+                            {% for name, meaning in variables.items() %}
+                            <tr><td><span class="ph-chip var-chip fg-{{ variable_groups[name] }} is-static">{{ name }}</span></td><td>{{ meaning }}</td><td>{{ variable_sources[name] }}</td></tr>
+                            {% endfor %}
+                        </table>
+                    </details>
+                </div>
+            </section>
+
+            <section class="group" id="section-types">
+                <div class="group-title-bar">
+                    <span>Submission types <span class="title-note">the base points</span></span>
+                    <button type="button" class="btn btn-small" data-type-add><span class="plus" aria-hidden="true"></span>Add type</button>
+                </div>
+                <div class="group-body">
+                    <p class="field-help">Shown in the DM flow as "What type of submission is this?".</p>
+                    <ol class="type-list" data-type-list>
+                        {% for entry in rules.types %}
+                        <li class="type-row">
+                            <input type="hidden" name="type_key" value="{{ entry.key }}">
+                            <span class="type-grip" aria-hidden="true">{{ loop.index }}</span>
+                            <label class="sr-only" for="type-label-{{ loop.index }}">Type {{ loop.index }} name</label>
+                            <input type="text" id="type-label-{{ loop.index }}" name="type_label" value="{{ entry.label }}" maxlength="80" class="type-name">
+                            <label class="sr-only" for="type-points-{{ loop.index }}">Type {{ loop.index }} points</label>
+                            <span class="num-input"><input type="number" id="type-points-{{ loop.index }}" name="type_points" value="{{ entry.points }}" min="0" max="1000" step="1" class="type-points"><span class="num-unit">points</span></span>
+                            <button type="button" class="btn btn-small btn-secondary type-remove" data-type-remove aria-label="Remove {{ entry.label }}">Remove</button>
+                        </li>
+                        {% endfor %}
+                    </ol>
+                    <template data-type-template>
+                        <li class="type-row">
+                            <input type="hidden" name="type_key" value="">
+                            <span class="type-grip" aria-hidden="true"></span>
+                            <input type="text" name="type_label" value="" maxlength="80" class="type-name" placeholder="Type name" aria-label="Type name">
+                            <span class="num-input"><input type="number" name="type_points" value="10" min="0" max="1000" step="1" class="type-points" aria-label="Type points"><span class="num-unit">points</span></span>
+                            <button type="button" class="btn btn-small btn-secondary type-remove" data-type-remove>Remove</button>
+                        </li>
+                    </template>
+                </div>
+            </section>
+
+            <section class="group" id="section-extras">
+                <span class="group-title">Extras</span>
+                <div class="group-body field-row">
+                    {{ number_field('shaded', 'points', hint='Added when the piece is shaded.') }}
+                    {{ number_field('background', 'points', hint='Added when the piece has a background.') }}
+                </div>
+                <p class="group-foot">In the default formula the extras join the base and count once for every enemy character.</p>
+            </section>
+
+            <section class="group" id="section-characters">
+                <span class="group-title">Characters</span>
+                <div class="group-body">
+                    <div class="field-row field-row-3">
+                        {{ number_field('friendly_fire', 'points', hint='Per character of your own team, yourself included.') }}
+                        {{ number_field('character_cap', 'characters', hint='The most characters in one piece.') }}
+                        {{ number_field('character_cap_days', 'days', hint='The cap applies on days 1 to this one, 0 means never.') }}
+                    </div>
+                    <p class="rule-sentence" data-cap-sentence>{% if rules.character_cap_days %}Up to <strong>{{ rules.character_cap }}</strong> characters per piece on days 1 to <strong>{{ rules.character_cap_days }}</strong>, any number after that.{% else %}No character cap.{% endif %}</p>
+                </div>
+            </section>
+
+            <section class="group" id="section-bonus">
+                <span class="group-title">Bonus days</span>
+                <div class="group-body">
+                    <div class="field-row">
+                        {{ number_field('bonus_every', 'days', hint='Every prompt day divisible by this is a bonus day, 0 for none.') }}
+                        {{ number_field('bonus_multiplier', times=True, hint='Multiplies the enemy part on bonus days (in the default formula).') }}
+                    </div>
+                    <p class="field-help">The bonus follows the prompt the piece is for, not the day it is submitted.</p>
+                    <div data-bonus-strip>{{ bonus_strip(duration, bonus_days, rules) }}</div>
+                </div>
+            </section>
+
+            <section class="group" id="section-prompts">
+                <span class="group-title">Prompt timing</span>
+                <div class="group-body">
+                    <div class="prompt-timeline" aria-label="What a piece earns by prompt">
+                        <span class="pt-seg pt-current"><strong>100%</strong><span>the current prompt</span></span>
+                        <span class="pt-seg pt-grace"><strong data-percent-of="r-grace_multiplier">{{ percent(rules.grace_multiplier) }}</strong><span>the previous prompt, first <span data-value-of="r-grace_minutes">{{ rules.grace_minutes }}</span> minutes</span></span>
+                        <span class="pt-seg pt-late"><strong data-percent-of="r-late_multiplier">{{ percent(rules.late_multiplier) }}</strong><span>older prompts</span></span>
+                        <span class="pt-seg pt-unrelated"><strong data-percent-of="r-unrelated_multiplier">{{ percent(rules.unrelated_multiplier) }}</strong><span>unrelated art</span></span>
+                    </div>
+                    <div class="field-row">
+                        {{ number_field('grace_minutes', 'minutes', hint='After a prompt drops, the previous prompt still counts this long. 0 turns it off.') }}
+                        {{ number_field('grace_multiplier', hint='What a piece for the previous prompt earns in that time.') }}
+                        {{ number_field('late_multiplier', hint='Pieces for older prompts.') }}
+                        {{ number_field('unrelated_multiplier', hint='Art made for no prompt.') }}
+                    </div>
+                    <p class="field-help">The heads-up 30 minutes before each prompt tells members about the grace period. On the last day submissions close at prompt time, without a grace period.</p>
+                </div>
+            </section>
+
+            <section class="group" id="section-collab">
+                <span class="group-title">Collabs</span>
+                <div class="group-body">
+                    {% for value, text in collab_modes.items() %}
+                    <label class="choice-row"><input type="radio" name="collab_mode" value="{{ value }}"{% if rules.collab_mode == value %} checked{% endif %}><span>{{ text }}</span></label>
+                    {% endfor %}
+                    <p class="field-help">Collaborators must be on the submitter's team. Every artist's share counts for them on the scoreboard and in the hall of fame.</p>
+                </div>
+            </section>
+
+            <section class="group" id="section-rounding">
+                <span class="group-title">Rounding</span>
+                <div class="group-body">
+                    {% for value, text in rounding_modes.items() %}
+                    <label class="choice-row"><input type="radio" name="rounding" value="{{ value }}"{% if rules.rounding == value %} checked{% endif %}><span>{{ text }}</span></label>
+                    {% endfor %}
+                </div>
+            </section>
+        </div>
+
+        <aside class="preview-col">
+            <div class="vista-window calculator">
+                <div class="vista-titlebar"><span class="vista-title">Score calculator</span><span class="vista-controls"><span class="vc-min"></span><span class="vc-max"></span><span class="vc-close"></span></span></div>
+                <div class="calc-body">
+                    <fieldset class="calc-types" data-calc-types>
+                        <legend>Type</legend>
+                        {% for entry in rules.types %}
+                        <label class="calc-type"><input type="radio" name="calc_type" value="{{ loop.index0 }}" data-no-dirty{% if loop.index0 == calc_inputs.type_index %} checked{% endif %}><span>{{ entry.label }}</span></label>
+                        {% endfor %}
+                    </fieldset>
+                    <div class="calc-toggles">
+                        <label class="calc-check"><input type="checkbox" name="calc_shaded" value="1" data-no-dirty{% if calc_inputs.shaded %} checked{% endif %}><span>Shaded</span></label>
+                        <label class="calc-check"><input type="checkbox" name="calc_background" value="1" data-no-dirty{% if calc_inputs.background %} checked{% endif %}><span>Background</span></label>
+                    </div>
+                    <div class="calc-grid">
+                        <label for="calc-enemies">Enemy characters</label><input type="number" id="calc-enemies" name="calc_enemies" value="{{ calc_inputs.enemies }}" min="0" max="50" data-no-dirty>
+                        <label for="calc-friendlies">Friendly characters</label><input type="number" id="calc-friendlies" name="calc_friendlies" value="{{ calc_inputs.friendlies }}" min="0" max="50" data-no-dirty>
+                        <label for="calc-artists">Artists</label><input type="number" id="calc-artists" name="calc_artists" value="{{ calc_inputs.artists }}" min="1" max="10" data-no-dirty>
+                        <label for="calc-day">Prompt day</label><input type="number" id="calc-day" name="calc_day" value="{{ calc_inputs.day }}" min="1" max="365" data-no-dirty>
+                    </div>
+                    <fieldset class="calc-prompts">
+                        <legend>Made for</legend>
+                        {% for value, label in prompt_kinds %}
+                        <label class="calc-check"><input type="radio" name="calc_prompt" value="{{ value }}" data-no-dirty{% if calc_inputs.kind == value %} checked{% endif %}><span>{{ label }}</span></label>
+                        {% endfor %}
+                    </fieldset>
+                </div>
+                <div class="calc-result" data-calc-result aria-live="polite">{{ calculator_result(calc, points_name) }}</div>
+            </div>
+            <p class="preview-note">Calculated by the same code bot scores with, using the rules as typed.</p>
+        </aside>
+    </div>
+
+    <section class="group" id="section-examples">
+        <span class="group-title">Worked examples <span class="title-note">with these rules</span></span>
+        <div class="group-body example-grid" data-examples>{{ example_cards(examples, points_name) }}</div>
+    </section>
+
+    <div class="command-bar">
+        <p class="command-note">Changes apply to new submissions. Points already given stay as they are, adjust them on the Teams page if needed.</p>
+        <button type="submit" class="btn">Save scoring</button>
+    </div>
+</form>
+{% endblock %}

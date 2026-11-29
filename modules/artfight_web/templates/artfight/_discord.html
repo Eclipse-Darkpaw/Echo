@@ -1,0 +1,51 @@
+{#
+    Discord preview rendering for artfight content, following
+    the Discord client's dark theme: stage #313338, embed surface
+    #2b2d31, author line with the APP tag, link colored embed titles,
+    mention pills. Message times carry data-msg-time (UTC HH:MM) and
+    are rewritten to the viewer's local time by controls.js. The embed
+    bar color comes from preview.css, no inline styles (strict CSP).
+#}
+
+{% macro avatar(bot) -%}
+{% if bot.avatar_url %}<img class="discord-avatar" src="{{ bot.avatar_url }}" alt="">{% else %}<span class="discord-avatar discord-avatar-default">{{ bot.name[:1]|upper }}</span>{% endif %}
+{%- endmacro %}
+
+{% macro head(bot, time) -%}
+<div class="discord-msg-head">
+    <span class="discord-msg-author">{{ bot.name }}</span>
+    <span class="discord-app">APP</span>
+    <span class="discord-msg-time"{% if time %} data-msg-time="{{ time }}"{% endif %}>Today{% if time %} at {{ time }} UTC{% endif %}</span>
+</div>
+{%- endmacro %}
+
+{% macro segments_html(segments) -%}
+{% for segment in segments %}{% if segment.type == 'mention' %}<span class="discord-mention">{{ segment.label }}</span>{%- else %}<span class="discord-md">{{ segment.text | dmarkdown }}</span>{% endif %}{%- endfor %}
+{%- endmacro %}
+
+{% macro embed_preview(title, segments, bot, time) %}
+<div class="discord-stage">
+    <div class="discord-message">
+        {{ avatar(bot) }}
+        <div class="discord-message-content">
+            {{ head(bot, time) }}
+            <div class="discord-embed">
+                <div class="discord-embed-title">{{ title }}</div>
+                <div class="discord-embed-desc">{{ segments_html(segments) }}</div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endmacro %}
+
+{% macro chat_preview(bot, segments, time) %}
+<div class="discord-stage">
+    <div class="discord-message">
+        {{ avatar(bot) }}
+        <div class="discord-message-content">
+            {{ head(bot, time) }}
+            <div class="discord-msg-body">{{ segments_html(segments) }}</div>
+        </div>
+    </div>
+</div>
+{% endmacro %}
