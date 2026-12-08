@@ -1097,7 +1097,7 @@ class Artfight(commands.GroupCog, name="artfight"):
         and providing details about your submission.
         
         Last docstring edit: -FoxyHunter V4.5.0
-        Last method edit: -FoxyHunter V5.2.0
+        Last method edit: -FoxyHunter V5.2.1
         
         :param ctx: The command context
         :param prompt_day: Which prompt day this submission is for (defaults to current)
@@ -1180,7 +1180,7 @@ class Artfight(commands.GroupCog, name="artfight"):
             what = f"Submitting for: **Day {prompt_day}** {prompt_status}"
         dm_intro = (
             f"## Let's submit your art!\n{what}\n"
-            f"You'll be a sked a couple of short questions, answer these honestly.\n"
+            f"You'll be asked a couple of short questions, answer these honestly.\n"
             f"You will be able to review your submission before anything is actually posted.\n"
             f"-# Take your time, this stays open as long as you keep going (it closes after "
             f"{SubmissionFlowView.IDLE_MINUTES} minutes without an answer). Type `back` or use Go Back to change an answer.\n••────────꒰ঌ•✦•໒꒱────────••"
@@ -1273,7 +1273,7 @@ class Artfight(commands.GroupCog, name="artfight"):
         Non-admins get a polite rejection (with a 1% chance of gaslighting).
         
         Last docstring edit: -FoxyHunter V5.2.0
-        Last method edit: -FoxyHunter V4.4.0
+        Last method edit: -FoxyHunter V5.2.1
         
         :param ctx: The command context
         """
@@ -1281,7 +1281,6 @@ class Artfight(commands.GroupCog, name="artfight"):
         if not ctx.author.guild_permissions.manage_roles:
             # 1% chance of gaslighting with dog image
             if randint(1, 100) == 1:
-                # Send the dog eyes image
                 import os
                 dog_image_path = os.path.join(
                     os.path.dirname(__file__), 

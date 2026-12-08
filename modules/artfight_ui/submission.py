@@ -1,5 +1,6 @@
 import discord
 import datetime
+import logging
 import math
 import time
 
@@ -23,6 +24,25 @@ GRACE_PERIOD_MULTIPLIER = scoring.DEFAULT_RULES['grace_multiplier']
 def join_limited(parts: list[str], limit: int = limits.FIELD_VALUE, separator: str = ', ') -> str:
     """Kept for older imports, see limits.join."""
     return limits.join(parts, limit, separator)
+
+# members kept typing names where a user ID was asked, so every ID prompt says what one is
+USER_ID_HELP = ("-# A user ID is a long number like `123456789012345678`, **not** a name or username. "
+                "To copy it: turn on Developer Mode (Settings → Advanced), "
+                "then right-click or long-press the member and pick **Copy User ID**.")
+NOT_A_USER_ID = "That is not a user ID. Names and usernames do not work here, only the number.\n" + USER_ID_HELP
+
+def parse_user_id(text: str) -> int | None:
+    """
+    A typed user ID (or a <@mention>), None when it is not one: Discord
+    IDs are numbers of 17 to 20 digits.
+
+    Last docstring edit: -FoxyHunter V5.2.1
+    Last method edit: -FoxyHunter V5.2.1
+    :param text: What the member typed
+    :return: The user ID or None
+    """
+    raw = text.strip().removeprefix('<@').removeprefix('!').removesuffix('>').strip()
+    return int(raw) if raw.isascii() and raw.isdigit() and 17 <= len(raw) <= 20 else None
 
 
 class SubmissionData:
@@ -129,7 +149,7 @@ def _display_name(guild, user_id: int) -> str:
 def character_owner_parts(data: SubmissionData, guild) -> tuple[list[str], list[str]]:
     """
     Whose characters a piece shows, from the owners picked in the flow:
-    (victims, friendly fire) as "@mention (Name)", with "×2" for several
+    (victims, friendly fire) as "@mention (Name)", with "*2" for several
     of their characters, in the order they were picked. Friendly fire is
     the artists' own team, their own characters included, so a piece
     always names whose characters it shows (attacking only your own
@@ -192,10 +212,13 @@ async def post_submission_copy(repo: ArtfightRepo, guild: discord.Guild, channel
     turned it on): the same embed, the artists and victims by name and a
     link to the post, so the thread is a clean list to search through
     while the channel stays open for chatting. Creates the thread the
-    first time. Never stops a submission: problems are only logged.
+    first time. The thread is locked, so only the bot (and moderators)
+    post in it and it stays a timeline without chat; that takes Manage
+    Threads, without it the thread stays open. Never stops a submission:
+    problems are only logged.
 
-    Last docstring edit: -FoxyHunter V5.2.0
-    Last method edit: -FoxyHunter V5.2.0
+    Last docstring edit: -FoxyHunter V5.2.1
+    Last method edit: -FoxyHunter V5.2.1
     :param repo: The artfight repository
     :param guild: The guild
     :param channel: The submissions channel
@@ -221,8 +244,24 @@ async def post_submission_copy(repo: ArtfightRepo, guild: discord.Guild, channel
                 auto_archive_duration=10080
             )
             repo.set_submission_thread(guild.id, thread_id=thread.id)
+        # read only: a locked thread takes messages from the bot and moderators only
+        me = getattr(guild, 'me', None)
+        can_lock = me is not None and channel.permissions_for(me).manage_threads
+        changes = {}
         if getattr(thread, 'archived', False):
-            await thread.edit(archived=False)
+            changes['archived'] = False
+        if can_lock and not getattr(thread, 'locked', False):
+            changes['locked'] = True
+        if changes:
+            try:
+                await thread.edit(**changes)
+            except discord.Forbidden:
+                if 'locked' not in changes:
+                    raise
+                # the lock was refused: still post, in the open thread
+                logging.getLogger('artfight').warning(f'Could not lock the submissions thread in guild {guild.id}')
+                if 'archived' in changes:
+                    await thread.edit(archived=False)
         artists = [data.submitter_id] + list(data.collaborators)
         line = f"**{data.title or 'Untitled'}** (#{data.sid}) by {limits.join([f'<@{a}>' for a in artists], 600)}"
         if data.victims:
@@ -234,7 +273,6 @@ async def post_submission_copy(repo: ArtfightRepo, guild: discord.Guild, channel
         )
         return {'thread_id': thread.id, 'thread_message_id': copy.id}
     except (discord.HTTPException, AttributeError) as e:
-        import logging
         logging.getLogger('artfight').warning(f'Could not copy submission #{data.sid} to the thread in guild {guild.id}: {e}')
         return None
 
@@ -759,9 +797,11 @@ class SubmissionFlowView(View):
             self.STEP_CHAR_OWNERS: (self.STEP_CHAR_COUNT, self._clear_char_count, self.ask_character_count),
             self.STEP_CHAR_OWNER_INPUT: (self.STEP_CHAR_OWNERS, self._clear_nothing, self.ask_character_owner),  # Just re-show dropdowns
             # only the last owner is picked again, the others stay
-            self.STEP_COLLABORATORS: (self.STEP_CHAR_OWNERS, self._clear_nothing, self._go_back_to_last_char_owner),
-            self.STEP_COLLAB_INPUT: (self.STEP_COLLABORATORS, self._clear_nothing, self.show_collaborator_question),
-            self.STEP_CONFIRM: (self.STEP_COLLABORATORS, self._clear_collaborators, self.show_collaborator_question),
+            self.STEP_COLLABORATORS: (self.STEP_CHAR_OWNERS, self._clear_collaborators, self._go_back_to_last_char_owner),
+            # typing an ID: back to the collaborator picker it came from
+            self.STEP_COLLAB_INPUT: (self.STEP_COLLABORATORS, self._clear_nothing, self.show_collaborator_select),
+            # the review: back to the collaborators as they were (solo: the solo or collab question)
+            self.STEP_CONFIRM: (self.STEP_COLLABORATORS, self._clear_nothing, self._show_collaborators_again),
         }
         
         if self.current_step == self.STEP_IMAGE:
@@ -832,6 +872,32 @@ class SubmissionFlowView(View):
     def _clear_collaborators(self):
         """Clear collaborators list."""
         self.data.collaborators = []
+
+    async def _show_collaborators_again(self):
+        """The collaborators screen that fits: the list with Remove Last when there are some, else the question."""
+        if self.data.collaborators:
+            await self.show_add_more_collaborators()
+        else:
+            await self.show_collaborator_question()
+
+    async def _remove_last_collaborator(self, interaction: discord.Interaction):
+        """
+        Go Back and Remove Last on the collaborator screens: take the last
+        added collaborator off; with none left, back to the solo or collab
+        question.
+
+        Last docstring edit: -FoxyHunter V5.2.1
+        Last method edit: -FoxyHunter V5.2.1
+        :param interaction: The button press
+        :return: None
+        """
+        self.current_step = self.STEP_COLLABORATORS
+        if self.data.collaborators:
+            removed = self.data.collaborators.pop()
+            await interaction.response.edit_message(content=f"⬅️ Removed <@{removed}>", view=None)
+        else:
+            await interaction.response.edit_message(content="⬅️ Going back...", view=None)
+        await self._show_collaborators_again()
 
     async def _go_back_to_last_char_owner(self):
         """Go back to the last character owner selection."""
@@ -913,11 +979,13 @@ class SubmissionFlowView(View):
         collab with teammates is the grey one.
 
         Last docstring edit: -FoxyHunter V5.2.0
-        Last method edit: -FoxyHunter V5.2.0
+        Last method edit: -FoxyHunter V5.2.1
         """
         view = self._view()
+        self.current_step = self.STEP_COLLABORATORS
         
         async def solo(interaction: discord.Interaction):
+            self.data.collaborators = []
             await interaction.response.edit_message(content="Solo submission", view=None)
             await self.show_confirmation()
         
@@ -936,13 +1004,22 @@ class SubmissionFlowView(View):
         
         await self.dm_channel.send(
             f"{self.step(8, 'Solo or collab')}\nDid you make this piece on your own? "
-            f"If teammates made it with you, pick **Collaborated**: the points then get plit amongst everyone who worked on it.",
+            f"If teammates made it with you, pick **Collaborated**: the points then get split amongst everyone who worked on it.",
             view=view
         )
 
     async def show_collaborator_select(self):
-        """Show the collaborator selection - dropdown(s) of team members or type user ID."""
+        """
+        Show the collaborator selection - dropdown(s) of team members or
+        type a user ID. Go Back works like Remove Last: it takes the last
+        added collaborator off, with none it goes back to the solo or
+        collab question.
+
+        Last docstring edit: -FoxyHunter V5.2.1
+        Last method edit: -FoxyHunter V5.2.1
+        """
         view = self._view()
+        self.current_step = self.STEP_COLLABORATORS
         
         # Filter out already selected collaborators and the submitter themselves
         available = [p for p in self._team_participants 
@@ -997,7 +1074,7 @@ class SubmissionFlowView(View):
         # Button to type user ID manually (always available)
         async def type_id(interaction: discord.Interaction):
             await interaction.response.edit_message(
-                content="Please type the user ID of your collaborator:\n-# Type `back` to go back",
+                content=f"Type the **user ID** of your collaborator (the number, not their name):\n{USER_ID_HELP}\n-# Type `back` to go back",
                 view=None
             )
             self.current_step = self.STEP_COLLAB_INPUT
@@ -1014,14 +1091,17 @@ class SubmissionFlowView(View):
                 await interaction.response.edit_message(content="Solo submission", view=None)
             await self.show_confirmation()
         
-        type_btn = Button(label="Type User ID", style=discord.ButtonStyle.primary, row=4)
+        type_btn = Button(label="📝 Type User ID Instead", style=discord.ButtonStyle.primary, row=4)
         type_btn.callback = type_id
         done_btn = Button(label="Done Adding" if self.data.collaborators else "Skip", style=discord.ButtonStyle.success, row=4)
         done_btn.callback = done_collabs
+        back_btn = Button(label="⬅️ Remove Last" if self.data.collaborators else "⬅️ Go Back",
+                          style=discord.ButtonStyle.secondary, row=4)
+        back_btn.callback = self._remove_last_collaborator
         
         view.add_item(type_btn)
         view.add_item(done_btn)
-        view.add_item(self._create_back_button(row=4))
+        view.add_item(back_btn)
         
         current_collabs = ""
         if self.data.collaborators:
@@ -1031,19 +1111,20 @@ class SubmissionFlowView(View):
         # Show message - mention if there are more than 75 teammates (3 dropdowns worth)
         if len(available) > 75:
             await self.dm_channel.send(
-                f"**Select a collaborator from your team** (or type their user ID):\n"
+                f"**Select a collaborator from your team** (or type their **user ID**, not their name):\n"
                 f"-# (Showing first 75 teammates alphabetically){current_collabs}",
                 view=view
             )
         else:
             await self.dm_channel.send(
-                f"**Select a collaborator from your team** (or type their user ID):{current_collabs}",
+                f"**Select a collaborator from your team** (or type their **user ID**, not their name):{current_collabs}",
                 view=view
             )
 
     async def show_add_more_collaborators(self):
         """Ask if user wants to add more collaborators."""
         view = self._view()
+        self.current_step = self.STEP_COLLABORATORS
         
         async def add_more(interaction: discord.Interaction):
             await interaction.response.edit_message(content="Adding more...", view=None)
@@ -1058,27 +1139,12 @@ class SubmissionFlowView(View):
             # Collaborators done, go to confirmation
             await self.show_confirmation()
         
-        async def remove_last(interaction: discord.Interaction):
-            if self.data.collaborators:
-                removed = self.data.collaborators.pop()
-                await interaction.response.edit_message(
-                    content=f"Removed <@{removed}>",
-                    view=None
-                )
-                if self.data.collaborators:
-                    await self.show_add_more_collaborators()
-                else:
-                    await self.show_collaborator_question()
-            else:
-                await interaction.response.edit_message(content="No collaborators to remove", view=None)
-                await self.show_collaborator_question()
-        
         add_btn = Button(label="Add Another", style=discord.ButtonStyle.primary)
         add_btn.callback = add_more
         done_btn = Button(label="Done Adding", style=discord.ButtonStyle.success)
         done_btn.callback = done
         remove_btn = Button(label="⬅️ Remove Last", style=discord.ButtonStyle.secondary)
-        remove_btn.callback = remove_last
+        remove_btn.callback = self._remove_last_collaborator
         
         view.add_item(add_btn)
         view.add_item(done_btn)
@@ -1131,68 +1197,62 @@ class SubmissionFlowView(View):
         
         if self.current_step == self.STEP_COLLAB_INPUT:
             # User is typing a user ID for collaborator
-            try:
-                user_id = int(message.content.strip().replace('<@', '').replace('>', '').replace('!', ''))
-                
-                # Validate the user
-                if user_id == self.submitter.id:
-                    await self.dm_channel.send("You can't add yourself as a collaborator!")
-                    return True
-                
-                # Check if on same team
-                collab_team = get_user_team(self.artfight_repo, self.guild.id, user_id)
-                if collab_team is None:
-                    await self.dm_channel.send("This user is not registered in artfight.")
-                    return True
-                
-                if collab_team != self.submitter_team:
-                    await self.dm_channel.send("Cross-team collaborations are not allowed!")
-                    return True
-                
-                if user_id in self.data.collaborators:
-                    await self.dm_channel.send("This user is already in your collaborator list!")
-                    return True
-                
-                self.data.collaborators.append(user_id)
-                await self.show_add_more_collaborators()
+            user_id = parse_user_id(message.content)
+            if user_id is None:
+                await self.dm_channel.send(NOT_A_USER_ID)
                 return True
-                
-            except ValueError:
-                await self.dm_channel.send("Invalid user ID. Please enter a valid numeric user ID.")
+            # Validate the user
+            if user_id == self.submitter.id:
+                await self.dm_channel.send("You can't add yourself as a collaborator!")
                 return True
+            
+            # Check if on same team
+            collab_team = get_user_team(self.artfight_repo, self.guild.id, user_id)
+            if collab_team is None:
+                await self.dm_channel.send("Nobody in the artfight has that user ID. Check that you copied the right member's ID.")
+                return True
+            
+            if collab_team != self.submitter_team:
+                await self.dm_channel.send("Cross-team collaborations are not allowed!")
+                return True
+            
+            if user_id in self.data.collaborators:
+                await self.dm_channel.send("This user is already in your collaborator list!")
+                return True
+            
+            self.data.collaborators.append(user_id)
+            await self.show_add_more_collaborators()
+            return True
         
         if self.current_step == self.STEP_CHAR_OWNER_INPUT:
             # User is typing a user ID for character owner
-            try:
-                user_id = int(message.content.strip().replace('<@', '').replace('>', '').replace('!', ''))
-                
-                # Validate the user is a participant
-                owner_team = get_user_team(self.artfight_repo, self.guild.id, user_id)
-                if owner_team is None:
-                    await self.dm_channel.send("This user is not registered in artfight.")
-                    return True
-                
-                # Get display name for the selected user
-                member = self.guild.get_member(user_id)
-                display_name = member.display_name if member else f"User {user_id}"
-                
-                self.data.character_owners.append(user_id)
-                await self.dm_channel.send(f"Character {self.current_character}: <@{user_id}> ({display_name})")
-                
-                self.current_character += 1
-                if self.current_character <= self.character_count:
-                    # Go back to dropdown selection for next character
-                    self.current_step = self.STEP_CHAR_OWNERS
-                    await self.ask_character_owner()
-                else:
-                    # After all characters, ask about collaborators
-                    self.current_step = self.STEP_COLLABORATORS
-                    await self.show_collaborator_question()
+            user_id = parse_user_id(message.content)
+            if user_id is None:
+                await self.dm_channel.send(NOT_A_USER_ID)
                 return True
-                
-            except ValueError:
-                await self.dm_channel.send("Invalid user ID. Please enter a valid numeric user ID.")
+            # Validate the user is a participant
+            owner_team = get_user_team(self.artfight_repo, self.guild.id, user_id)
+            if owner_team is None:
+                await self.dm_channel.send("Nobody in the artfight has that user ID. Check that you copied the right member's ID.")
                 return True
+            
+            # Get display name for the selected user
+            member = self.guild.get_member(user_id)
+            display_name = member.display_name if member else f"User {user_id}"
+            
+            self.data.character_owners.append(user_id)
+            await self.dm_channel.send(f"Character {self.current_character}: <@{user_id}> ({display_name})")
+            
+            self.current_character += 1
+            if self.current_character <= self.character_count:
+                # Go back to dropdown selection for next character
+                self.current_step = self.STEP_CHAR_OWNERS
+                await self.ask_character_owner()
+            else:
+                # After all characters, ask about collaborators
+                self.current_step = self.STEP_COLLABORATORS
+                await self.show_collaborator_question()
+            return True
         
         if self.current_step == self.STEP_IMAGE:
             # Check for image attachment
@@ -1365,7 +1425,7 @@ class SubmissionFlowView(View):
         """The owner picker text: which character, and who was picked so far."""
         lines = [self.step(7, 'Character owners'),
                  f"Character **{self.current_character} of {self.character_count}**: who owns this character? "
-                 f"Pick them below, or type their user ID."]
+                 f"Pick them below, or type their **user ID** (the number, not their name)."]
         if self.data.character_owners:
             picked = []
             for index, owner in enumerate(self.data.character_owners, start=1):
@@ -1411,7 +1471,8 @@ class SubmissionFlowView(View):
         async def type_id(interaction: discord.Interaction):
             await interaction.response.edit_message(
                 content=f"{self.step(7, 'Character owners')}\nType the **user ID** of character "
-                        f"#{self.current_character}'s owner below.\n-# Type `back` to go back",
+                        f"#{self.current_character}'s owner below (the number, not their name).\n"
+                        f"{USER_ID_HELP}\n-# Type `back` to go back",
                 view=None
             )
             self._owner_message = None
@@ -1577,7 +1638,7 @@ class SubmissionFlowView(View):
         # Send header message
         await self.dm_channel.send(
             f"**Character #{self.current_character}**: Who owns this character?\n"
-            f"Select from a team below, or type their user ID."
+            f"Select from a team below, or type their **user ID** (the number, not their name)."
         )
         
         # Send one message per team with dropdowns
@@ -1641,8 +1702,8 @@ class SubmissionFlowView(View):
             )
             await self._cleanup_owner_messages()
             await self.dm_channel.send(
-                f"Please type the **user ID** of character #{self.current_character}'s owner:\n"
-                f"-# Type `back` to go back"
+                f"Please type the **user ID** of character #{self.current_character}'s owner (the number, not their name):\n"
+                f"{USER_ID_HELP}\n-# Type `back` to go back"
             )
             self.current_step = self.STEP_CHAR_OWNER_INPUT
         
@@ -1659,7 +1720,7 @@ class SubmissionFlowView(View):
         type_view.add_item(back_btn)
         
         msg = await self.dm_channel.send(
-            "**Can't find them?** Type their user ID instead:",
+            "**Can't find them?** Type their **user ID** (the number, not their name) instead:",
             view=type_view
         )
         self._owner_selection_messages.append(msg)

@@ -299,6 +299,10 @@ THREAD_PERMISSIONS = (
     ('send_messages_in_threads', 'Send Messages in Threads'),
 )
 
+THREAD_LOCK_PERMISSIONS = (
+    ('manage_threads', 'Manage Threads'),  # locks the submissions thread, so it stays read only
+)
+
 def _channel_missing(guild, channel, wanted=None) -> list[str] | None:
     """
     The posting permissions the bot lacks in a channel. Everything the
@@ -460,6 +464,11 @@ def _readiness(repo: ArtfightRepo, guild, guild_id: int) -> list[dict]:
                 add('bad', f'Bot cannot post in #{channel.name}', 'Missing: ' + ', '.join(missing) + '.', '#section-channels', 'Check the channel')
             else:
                 add('ok', f'Posts {key} in #{channel.name}')
+            if key == 'submissions' and repo.get_submission_thread(guild_id)['enabled'] \
+                    and _channel_missing(guild, channel, THREAD_LOCK_PERMISSIONS):
+                add('warn', 'The submissions thread is open for chat',
+                    f'Bot locks the thread so only it posts there, that needs Manage Threads in #{channel.name}.',
+                    '#section-channels', 'Check the channel')
 
     # join message
     join = repo.get_join_message(guild_id)
@@ -1450,6 +1459,7 @@ def _server_checks(guild) -> list[dict]:
         ('send_messages', 'Send Messages', 'posts the prompts, standings and yaps', False),
         ('embed_links', 'Embed Links', 'shows the prompt and standings embeds', False),
         ('mention_everyone', 'Mention All Roles', 'lets the daily ping reach a role that is not mentionable', True),
+        ('manage_threads', 'Manage Threads', 'keeps the submissions thread read only', True),
     )
     return [
         {'name': name, 'why': why, 'optional': optional,
