@@ -44,7 +44,7 @@ intents.members = True
 
 bot = EchoBot(
     name='sunreek',
-    version_num='5.2.0',
+    version_num='5.2.1',
     console_logging=True,
     file_logging=True,
     intents=intents
