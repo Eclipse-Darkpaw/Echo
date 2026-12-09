@@ -785,6 +785,8 @@ a.score-row:hover { color: var(--ink); border-color: #b6d2e6; background: linear
 .plus::after { left: 0; top: 4px; width: 10px; height: 2px; }
 .team-detail-title { font-size: 13px; }
 .rank-note { font-weight: 400; color: var(--ink-muted); white-space: nowrap; }
+.team-detail .rank-note { margin-left: auto; }
+.rename-busy { font-weight: 400; font-size: 12px; color: #8a5a00; white-space: nowrap; }
 
 .big-fact { display: flex; align-items: baseline; gap: 6px; }
 .big-num { font-size: 28px; font-weight: 300; line-height: 1; color: var(--cp-title); }

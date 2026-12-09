@@ -296,6 +296,39 @@ class ArtfightRepo(JsonRepository):
         self._ensure_allowed_team_name(name)
         self._remove(str(guild_id), 'teams', name)
 
+    def rename_team(self, guild_id: int | str, old_name: str, new_name: str):
+        """
+        Rename a team in one write, keeping its role, score, members,
+        submissions and its place in the team order.
+
+        Last docstring edit: -FoxyHunter V5.2.1
+        Last method edit: -FoxyHunter V5.2.1
+        :param guild_id: The guild
+        :param old_name: The current team name
+        :param new_name: The new team name
+        :return: None
+        :raise ValueError: When the team does not exist or the new name is taken or forbidden
+        """
+        self._ensure_allowed_team_name(new_name)
+        teams = self._get(str(guild_id), 'teams')
+        if not isinstance(teams, dict) or old_name not in teams:
+            raise ValueError(f'There is no team called "{old_name}"')
+        if new_name != old_name and new_name in teams:
+            raise ValueError(f'There already is a team called "{new_name}"')
+
+        def rename(data: dict):
+            # never raise in here: modify_json_file has already emptied the file when this runs
+            guild = data.get(str(guild_id))
+            current = guild.get('teams') if isinstance(guild, dict) else None
+            if not isinstance(current, dict) or old_name not in current or (new_name != old_name and new_name in current):
+                return
+            renamed = {(new_name if name == old_name else name): value for name, value in current.items()}
+            current.clear()
+            current.update(renamed)
+
+        modify_json_file(Paths.artfight, rename)
+        self.__class__._watched_artfight_json.reload()
+
     # team roles
 
     def get_team_role(self, guild_id: int | str, team_name: str) -> int | None:

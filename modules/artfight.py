@@ -56,6 +56,16 @@ class WebActions:
     def post_join_message(self, guild_id: int, channel_id: int):
         return self._run(self.cog.post_join_message(guild_id, channel_id))
 
+    def rename_team(self, guild_id: int, old_name: str, new_name: str):
+        return self._run(self.cog.rename_team(guild_id, old_name, new_name))
+
+    def submitting(self, guild_id: int) -> dict[str, int]:
+        """How many members of each team are submitting right now (read directly, for page renders)."""
+        counts: dict[str, int] = {}
+        for _user_id, team_name in list(dict(self.cog._submitting.get(guild_id, {})).values()):
+            counts[team_name] = counts.get(team_name, 0) + 1
+        return counts
+
     def remove_roles(self, guild_id: int, user_ids: list[int], team_role_id: int | None):
         return self._run(self.cog.remove_artfight_roles(guild_id, user_ids, team_role_id))
 
@@ -100,6 +110,9 @@ class Artfight(commands.GroupCog, name="artfight"):
         
         # Track if artfight end was already handled for each guild
         self._artfight_end_handled: dict[int, bool] = {}
+
+        # Submissions in progress: guild_id: {flow key: (user_id, team name)}
+        self._submitting: dict[int, dict[object, tuple[int, str]]] = {}
 
         # Web admin panel (started in cog_load when configured)
         self._web_admin = None
@@ -481,6 +494,50 @@ class Artfight(commands.GroupCog, name="artfight"):
         self.artfight_repo.set_join_settings(guild.id, phase=phase)
         self.bot.logger.info(f'Join message in guild {guild.id} is now on phase {phase}')
         return True
+
+    async def rename_team(self, guild_id: int, old_name: str, new_name: str) -> dict:
+        """
+        Rename a team, unless one of its members is submitting right now:
+        their submission would be saved under the old name. The check and
+        the rename happen without an await in between, on the loop that
+        also starts submissions and joins, so nothing slips in between.
+        Afterwards the join message gets its buttons rebuilt.
+
+        Last docstring edit: -FoxyHunter V5.2.1
+        Last method edit: -FoxyHunter V5.2.1
+
+        :param guild_id: The guild
+        :param old_name: The current team name
+        :param new_name: The new team name
+        :return: {'status': 'busy', 'submitting': n} or {'status': 'renamed', 'join': 'updated'|'skipped'|'failed'}
+        :raise ValueError: When the repository refuses the rename
+        """
+        busy = sum(1 for _user_id, team in self._submitting.get(guild_id, {}).values() if team == old_name)
+        if busy:
+            return {'status': 'busy', 'submitting': busy}
+        self.artfight_repo.rename_team(guild_id, old_name, new_name)
+        return {'status': 'renamed', 'join': await self.refresh_join_message(guild_id)}
+
+    async def refresh_join_message(self, guild_id: int) -> str:
+        """
+        Rebuild the join message's buttons in place: after a team was
+        renamed its old button carries a team name that no longer exists.
+
+        Last docstring edit: -FoxyHunter V5.2.1
+        Last method edit: -FoxyHunter V5.2.1
+
+        :param guild_id: The guild
+        :return: 'updated', 'skipped' (no join message or no dates, nothing to edit) or 'failed'
+        """
+        guild = self.bot.get_guild(guild_id)
+        if guild is None:
+            return 'failed'
+        if self.artfight_repo.get_join_message(guild_id) is None or join_phase(self.artfight_repo, guild_id) is None:
+            return 'skipped'
+        if await self.update_join_message(guild, force=True):
+            return 'updated'
+        # the message was deleted on Discord meanwhile: nothing left to fix
+        return 'skipped' if self.artfight_repo.get_join_message(guild_id) is None else 'failed'
 
     async def post_join_message(self, guild_id: int, channel_id: int) -> str:
         """
@@ -1142,119 +1199,126 @@ class Artfight(commands.GroupCog, name="artfight"):
             )
             return
         
-        # Check for submissions channel
-        submissions_channel_id = self.artfight_repo.get_submissions_channel(ctx.guild.id)
-        if submissions_channel_id is None:
-            await ctx.reply(
-                "Submissions channel is not configured. Please contact an admin.",
-                ephemeral=True
-            )
-            return
-        
-        submissions_channel = ctx.guild.get_channel(submissions_channel_id)
-        if submissions_channel is None:
-            await ctx.reply(
-                "Could not find the submissions channel. Please contact an admin.",
-                ephemeral=True
-            )
-            return
-        
-        # Determine submission status for display (the server's scoring rules)
-        rules = scoring.rules_for(self.artfight_repo, ctx.guild.id)
-        kind = scoring.prompt_kind(prompt_day, current_day, scoring.within_grace(rules, prompt_time))
-        multiplier = scoring.prompt_multiplier(rules, kind)
-        if kind == 'unrelated':
-            prompt_status = "(Unrelated Art, no points)" if multiplier == 0 else f"(Unrelated Art, {scoring.percent(multiplier)} points)"
-        elif kind == 'late':
-            prompt_status = "(Late, no points)" if multiplier == 0 else f"(Late, {scoring.percent(multiplier)} points)"
-        elif kind == 'grace':
-            prompt_status = f"(Grace Period, {scoring.percent(multiplier)} points)"
-        else:
-            prompt_status = "(Current)"
-        
-        # Build the DM intro message: what is submitted and how the flow works
-        if prompt_day == 0:
-            points_note = "no points" if multiplier == 0 else f"{scoring.percent(multiplier)} points"
-            what = f"Submitting: **Unrelated art** (no prompt, {points_note})"
-        else:
-            what = f"Submitting for: **Day {prompt_day}** {prompt_status}"
-        dm_intro = (
-            f"## Let's submit your art!\n{what}\n"
-            f"You'll be asked a couple of short questions, answer these honestly.\n"
-            f"You will be able to review your submission before anything is actually posted.\n"
-            f"-# Take your time, this stays open as long as you keep going (it closes after "
-            f"{SubmissionFlowView.IDLE_MINUTES} minutes without an answer). Type `back` or use Go Back to change an answer.\n••────────꒰ঌ•✦•໒꒱────────••"
-        )
-        
-        # Try to create DM
+        # Registered right after the team lookup, with no await in between: a team
+        # rename (run on this loop too) sees this flow and waits until it is over.
+        flow_key = object()
+        self._submitting.setdefault(ctx.guild.id, {})[flow_key] = (ctx.author.id, submitter_team)
         try:
-            dm_channel = await ctx.author.create_dm()
-            await dm_channel.send(dm_intro)
-        except discord.Forbidden:
+            # Check for submissions channel
+            submissions_channel_id = self.artfight_repo.get_submissions_channel(ctx.guild.id)
+            if submissions_channel_id is None:
+                await ctx.reply(
+                    "Submissions channel is not configured. Please contact an admin.",
+                    ephemeral=True
+                )
+                return
+        
+            submissions_channel = ctx.guild.get_channel(submissions_channel_id)
+            if submissions_channel is None:
+                await ctx.reply(
+                    "Could not find the submissions channel. Please contact an admin.",
+                    ephemeral=True
+                )
+                return
+        
+            # Determine submission status for display (the server's scoring rules)
+            rules = scoring.rules_for(self.artfight_repo, ctx.guild.id)
+            kind = scoring.prompt_kind(prompt_day, current_day, scoring.within_grace(rules, prompt_time))
+            multiplier = scoring.prompt_multiplier(rules, kind)
+            if kind == 'unrelated':
+                prompt_status = "(Unrelated Art, no points)" if multiplier == 0 else f"(Unrelated Art, {scoring.percent(multiplier)} points)"
+            elif kind == 'late':
+                prompt_status = "(Late, no points)" if multiplier == 0 else f"(Late, {scoring.percent(multiplier)} points)"
+            elif kind == 'grace':
+                prompt_status = f"(Grace Period, {scoring.percent(multiplier)} points)"
+            else:
+                prompt_status = "(Current)"
+        
+            # Build the DM intro message: what is submitted and how the flow works
+            if prompt_day == 0:
+                points_note = "no points" if multiplier == 0 else f"{scoring.percent(multiplier)} points"
+                what = f"Submitting: **Unrelated art** (no prompt, {points_note})"
+            else:
+                what = f"Submitting for: **Day {prompt_day}** {prompt_status}"
+            dm_intro = (
+                f"## Let's submit your art!\n{what}\n"
+                f"You'll be asked a couple of short questions, answer these honestly.\n"
+                f"You will be able to review your submission before anything is actually posted.\n"
+                f"-# Take your time, this stays open as long as you keep going (it closes after "
+                f"{SubmissionFlowView.IDLE_MINUTES} minutes without an answer). Type `back` or use Go Back to change an answer.\n••────────꒰ঌ•✦•໒꒱────────••"
+            )
+        
+            # Try to create DM
+            try:
+                dm_channel = await ctx.author.create_dm()
+                await dm_channel.send(dm_intro)
+            except discord.Forbidden:
+                await ctx.reply(
+                    "I can't DM you! Please enable DMs from server members and try again.",
+                    ephemeral=True
+                )
+                return
+        
             await ctx.reply(
-                "I can't DM you! Please enable DMs from server members and try again.",
+                "Check your DMs to continue with your submission!",
                 ephemeral=True
             )
-            return
         
-        await ctx.reply(
-            "Check your DMs to continue with your submission!",
-            ephemeral=True
-        )
-        
-        # Create and start the submission flow (prompt_day already determined)
-        flow = SubmissionFlowView(
-            artfight_repo=self.artfight_repo,
-            guild=ctx.guild,
-            submitter=ctx.author,
-            submitter_team=submitter_team,
-            prompt_day=prompt_day,
-            dm_channel=dm_channel,
-            submissions_channel=submissions_channel
-        )
-        
-        # Start the flow - will ask for collaborators first
-        await flow.start()
-        
-        # Set up message listener for the DM flow
-        def check(message: discord.Message) -> bool:
-            return (
-                message.author.id == ctx.author.id and 
-                message.channel.id == dm_channel.id
+            # Create and start the submission flow (prompt_day already determined)
+            flow = SubmissionFlowView(
+                artfight_repo=self.artfight_repo,
+                guild=ctx.guild,
+                submitter=ctx.author,
+                submitter_team=submitter_team,
+                prompt_day=prompt_day,
+                dm_channel=dm_channel,
+                submissions_channel=submissions_channel
             )
         
-        # One idle clock for the whole flow: every message and button press
-        # resets it, a reminder comes before it runs out, and the step
-        # buttons never time out on their own.
-        idle_limit = SubmissionFlowView.IDLE_MINUTES * 60
-        warning_at = idle_limit - SubmissionFlowView.IDLE_WARNING * 60
-        try:
-            while not flow.is_finished():
-                idle = flow.idle_seconds()
-                if idle >= idle_limit:
-                    flow.stop()
-                    await dm_channel.send(
-                        "⌛ Your submission closed after "
-                        f"{SubmissionFlowView.IDLE_MINUTES} minutes without an answer, nothing was posted. "
-                        "Start again with `/artfight submit` whenever you're ready."
-                    )
-                    return
-                if idle >= warning_at and not flow.idle_warned:
-                    await flow.warn_idle()
-                if flow.expects_message():
-                    try:
-                        message = await self.bot.wait_for('message', check=check, timeout=min(30, max(1, idle_limit - idle)))
-                    except (TimeoutError, asyncio.TimeoutError):
-                        continue
-                    flow.touch()
-                    await flow.handle_message(message)
-                else:
-                    await asyncio.sleep(1)
+            # Start the flow - will ask for collaborators first
+            await flow.start()
+        
+            # Set up message listener for the DM flow
+            def check(message: discord.Message) -> bool:
+                return (
+                    message.author.id == ctx.author.id and 
+                    message.channel.id == dm_channel.id
+                )
+        
+            # One idle clock for the whole flow: every message and button press
+            # resets it, a reminder comes before it runs out, and the step
+            # buttons never time out on their own.
+            idle_limit = SubmissionFlowView.IDLE_MINUTES * 60
+            warning_at = idle_limit - SubmissionFlowView.IDLE_WARNING * 60
+            try:
+                while not flow.is_finished():
+                    idle = flow.idle_seconds()
+                    if idle >= idle_limit:
+                        flow.stop()
+                        await dm_channel.send(
+                            "⌛ Your submission closed after "
+                            f"{SubmissionFlowView.IDLE_MINUTES} minutes without an answer, nothing was posted. "
+                            "Start again with `/artfight submit` whenever you're ready."
+                        )
+                        return
+                    if idle >= warning_at and not flow.idle_warned:
+                        await flow.warn_idle()
+                    if flow.expects_message():
+                        try:
+                            message = await self.bot.wait_for('message', check=check, timeout=min(30, max(1, idle_limit - idle)))
+                        except (TimeoutError, asyncio.TimeoutError):
+                            continue
+                        flow.touch()
+                        await flow.handle_message(message)
+                    else:
+                        await asyncio.sleep(1)
                     
-        except Exception as e:
-            self.bot.logger.error(f"Error in submit flow for user {ctx.author.id}: {e}")
-            flow.stop()
-            await dm_channel.send(limits.content(f"Something went wrong, nothing was posted: {e}"))
+            except Exception as e:
+                self.bot.logger.error(f"Error in submit flow for user {ctx.author.id}: {e}")
+                flow.stop()
+                await dm_channel.send(limits.content(f"Something went wrong, nothing was posted: {e}"))
+        finally:
+            self._submitting.get(ctx.guild.id, {}).pop(flow_key, None)
 
     @submit.autocomplete('prompt_day')
     async def prompt_day_autocomplete(

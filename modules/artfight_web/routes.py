@@ -33,6 +33,7 @@ from util import get_current_artfight_day
 from modules.artfight_ui import result_messages as results
 from modules.artfight_ui import samples, scoring
 from modules.artfight_ui.join_button import DEFAULT_JOIN_TEXTS, join_phase, phase_moments
+from modules.artfight_ui.submission import SubmissionFlowView
 
 from modules.web_admin.auth import flash, get_session_user, require_csrf
 from modules.web_admin.audit import audit_log
@@ -2516,8 +2517,11 @@ def build_artfight_plugin(repo: ArtfightRepo, notify_config_changed: Callable[[i
         data = _guild_data(repo, guild.id)
 
         roles = _guild_roles(real_guild)
+        # members busy with /artfight submit: their team cannot be renamed until they are done
+        submitting = actions.submitting(guild.id) if actions is not None and hasattr(actions, 'submitting') else {}
         for team in team_tables:
             team['access'] = _role_access(real_guild, team['role_id'])
+            team['submitting'] = submitting.get(team['name'], 0)
 
         return render(
             request, 'teams.html', guild.id,
@@ -2584,6 +2588,73 @@ def build_artfight_plugin(repo: ArtfightRepo, notify_config_changed: Callable[[i
         if result and result.get('failed'):
             return f"but bot could not take the roles from {result['failed']} member(s), check bot's role position"
         return 'their team and artfight roles are taken away on Discord' if result and result.get('removed') else ''
+
+    @router.post('/teams/rename', dependencies=[Depends(require_csrf)])
+    async def rename_team(request: Request, guild_id: int):
+        """
+        Rename a team (a typo). Role, score, members and their submissions
+        stay; the join message on Discord gets its buttons rebuilt, since
+        each team button carries the team name.
+
+        Last docstring edit: -FoxyHunter V5.2.1
+        Last method edit: -FoxyHunter V5.2.1
+        """
+        blocked = blocked_mutation(request, guild_id)
+        if blocked:
+            return blocked
+
+        guild = current_guild(request)
+        user = get_session_user(request)
+        form = await request.form()
+
+        old_name = str(form.get('team_name', '')).strip()
+        new_name = str(form.get('new_name', '')).strip()
+        teams = repo.get_teams(guild.id) or {}
+
+        if old_name not in teams:
+            flash(request, 'error', f'Unknown team "{old_name}"')
+            return RedirectResponse(page(request, guild_id) + '/teams', status_code=303)
+
+        back = page(request, guild_id) + f'/teams#{_team_anchor(old_name)}'
+        if not new_name:
+            flash(request, 'error', 'Team name is required')
+            return RedirectResponse(back, status_code=303)
+        if len(new_name) > 32:
+            flash(request, 'error', 'A team name is at most 32 characters')
+            return RedirectResponse(back, status_code=303)
+        if new_name == old_name:
+            flash(request, 'ok', 'Nothing to change')
+            return RedirectResponse(back, status_code=303)
+        if any(name.lower() == new_name.lower() for name in teams if name != old_name):
+            flash(request, 'error', f'There already is a team called "{new_name}"')
+            return RedirectResponse(back, status_code=303)
+
+        # the bot renames: it knows who is submitting, and checks and renames in one go
+        result, problem = await run_action('rename_team', guild.id, old_name, new_name)
+        if problem:
+            renamed = old_name not in (repo.get_teams(guild.id) or {})
+            if not renamed:
+                flash(request, 'error', f'Could not rename the team: {problem}')
+                return RedirectResponse(back, status_code=303)
+            result = {'status': 'renamed', 'join': 'failed'}
+        if result['status'] == 'busy':
+            count = result['submitting']
+            flash(request, 'error', f'Not renamed: {count} member{"s" if count != 1 else ""} of "{old_name}" '
+                  f'{"are" if count != 1 else "is"} submitting right now, renaming would lose {"their submissions" if count != 1 else "that submission"}. '
+                  f'Try again once {"they are" if count != 1 else "it is"} done (a submission closes after {SubmissionFlowView.IDLE_MINUTES} minutes without an answer).')
+            return RedirectResponse(back, status_code=303)
+        audit_log('team.rename', user.id, user.username, f'guild {guild.id}: {old_name} -> {new_name}')
+
+        text = f'Team "{old_name}" is now called "{new_name}"'
+        kind = 'ok'
+        if result['join'] == 'failed':
+            kind = 'error'
+            text += (f', but the join message on Discord could not be updated. Its "{old_name}" button no longer works, '
+                     'post the join message again on the configuration page.')
+        elif result['join'] == 'updated':
+            text += ', the join message on Discord is updated too'
+        flash(request, kind, text)
+        return RedirectResponse(page(request, guild_id) + f'/teams#{_team_anchor(new_name)}', status_code=303)
 
     @router.post('/teams/remove', dependencies=[Depends(require_csrf)])
     async def remove_team(request: Request, guild_id: int):

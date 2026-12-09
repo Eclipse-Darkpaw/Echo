@@ -46,8 +46,14 @@
 
                 <div class="fact-lines">
                     <div class="fact-line"><span class="fact-label">Current day:</span> <strong>{{ day }}{% if data.duration %} of {{ data.duration }}{% endif %}</strong></div>
-                    <div class="fact-line"><span class="fact-label">Start date:</span> {{ data.start_date }} UTC <span class="tz-date muted" data-utc-datetime="{{ data.start_date }}T00:00:00Z"></span></div>
-                    <div class="fact-line"><span class="fact-label">End date:</span> {{ data.end_date }} UTC <span class="tz-date muted" data-utc-datetime="{{ data.end_date }}T00:00:00Z"></span></div>
+                    {# the artfight starts with the first prompt and ends with the final results, both at prompt time #}
+                    {% if data.prompt_time %}
+                    <div class="fact-line" title="The first prompt drops at this moment"><span class="fact-label">Start date:</span> {{ data.start_date }}, {{ data.prompt_time }} UTC <span class="tz-date muted" data-utc-datetime="{{ data.start_date }}T{{ data.prompt_time }}:00Z"></span></div>
+                    <div class="fact-line" title="The final results are posted at this moment"><span class="fact-label">End date:</span> {{ data.end_date }}, {{ data.prompt_time }} UTC <span class="tz-date muted" data-utc-datetime="{{ data.end_date }}T{{ data.prompt_time }}:00Z"></span></div>
+                    {% else %}
+                    <div class="fact-line"><span class="fact-label">Start date:</span> {{ data.start_date }} UTC</div>
+                    <div class="fact-line"><span class="fact-label">End date:</span> {{ data.end_date }} UTC</div>
+                    {% endif %}
                     {% if not data.prompt_time %}<div class="fact-line"><span class="fact-label">Prompt time:</span> not set</div>{% endif %}
                 </div>
             </div>

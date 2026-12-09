@@ -45,6 +45,12 @@
             <span class="role-c-{{ team.role_id }}">{{ team.name }}</span> <span class="title-note">@{{ role_names.get(team.role_id, 'unknown role') }}</span>
         </span>
         <span class="rank-note">{{ members_label(team.member_count) }}</span>
+        {% if team.submitting %}
+        <span class="rename-busy" title="Their submission would be saved under the old name. Reload the page once they are done.">{{ team.submitting }} submitting now, rename once done</span>
+        <span class="btn btn-small btn-secondary is-disabled" aria-disabled="true">Rename</span>
+        {% else %}
+        <a class="btn btn-small btn-secondary" href="#rename-{{ team.anchor }}" data-dialog-open="rename-{{ team.anchor }}">Rename</a>
+        {% endif %}
     </div>
     <div class="group-body">
         <div class="team-top-row">
@@ -126,6 +132,28 @@
         </div>
     </div>
 </section>
+
+<div class="dialog-overlay page-dialog" id="rename-{{ team.anchor }}" role="dialog" aria-modal="true" aria-labelledby="rename-{{ team.anchor }}-title">
+    <form method="post" action="/guild/{{ guild_id }}/artfight/teams/rename" class="task-dialog stack">
+        <div class="dialog-titlebar"><span class="dialog-title">Echo Web Admin</span><a class="wc wc-close" href="#" data-dialog-close aria-label="Close"></a></div>
+        <div class="dialog-body dialog-form">
+            <div class="dialog-text">
+                <h2 class="dialog-instruction" id="rename-{{ team.anchor }}-title">Rename {{ team.name }}</h2>
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="team_name" value="{{ team.name }}">
+                <div class="field">
+                    <label for="rename-{{ team.anchor }}-name">Team name</label>
+                    <input type="text" id="rename-{{ team.anchor }}-name" name="new_name" value="{{ team.name }}" maxlength="32" required>
+                    <p class="field-help">The role, score, members and their submissions stay. A posted join message gets its buttons updated.</p>
+                </div>
+            </div>
+        </div>
+        <div class="dialog-buttons">
+            <button type="submit" class="btn">Rename</button>
+            <a class="btn btn-secondary" href="#" data-dialog-close>Cancel</a>
+        </div>
+    </form>
+</div>
 {% endfor %}
 
 <div class="dialog-overlay page-dialog" id="add-team" role="dialog" aria-modal="true" aria-labelledby="add-team-title">
