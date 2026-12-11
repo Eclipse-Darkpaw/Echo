@@ -7,6 +7,8 @@ import time
 from dataclasses import dataclass
 from discord import app_commands
 from modules.artfight_ui import (
+    AttackButton,
+    build_attack_view,
     build_fancy_leaderboard_embed,
     build_final_scores_message,
     build_join_message,
@@ -19,6 +21,7 @@ from modules.artfight_ui import (
     FOOTER_SEPARATOR,
     footer_with_score,
     get_user_team,
+    is_prompt_without_button,
     join_member,
     join_phase,
     JoinArtfightView,
@@ -32,6 +35,7 @@ from modules.artfight_ui import (
 )
 from base_bot import EchoBot
 from discord.ext import commands, tasks
+from discord.ui import Button, View
 from random import randint
 from repositories import ArtfightRepo
 from typing import Optional
@@ -113,6 +117,10 @@ class Artfight(commands.GroupCog, name="artfight"):
 
         # Submissions in progress: guild_id: {flow key: (user_id, team name)}
         self._submitting: dict[int, dict[object, tuple[int, str]]] = {}
+        # The open submission flow of a member: (guild_id, user_id): (flow key, flow)
+        self._open_flows: dict[tuple[int, int], tuple[object, SubmissionFlowView]] = {}
+        # Guilds whose earlier prompts got their Attack! button this run
+        self._attack_buttons_added: set[int] = set()
 
         # Web admin panel (started in cog_load when configured)
         self._web_admin = None
@@ -154,7 +162,7 @@ class Artfight(commands.GroupCog, name="artfight"):
         """Called when the cog is loaded. Starts the daily artfight check task and registers persistent views."""
         # Register persistent join buttons view
         self.bot.add_view(self._join_view)
-        self.bot.add_dynamic_items(JoinButton)
+        self.bot.add_dynamic_items(JoinButton, AttackButton)
         self.daily_artfight_check.start()
         self._start_web_admin()
 
@@ -644,6 +652,11 @@ class Artfight(commands.GroupCog, name="artfight"):
         """
         # Keep the join message on the right phase (team choice, random team, closed, ended)
         await self.update_join_message(guild)
+
+        # Prompts posted before the Attack! button existed get it, once per run of the bot
+        if guild.id not in self._attack_buttons_added:
+            self._attack_buttons_added.add(guild.id)
+            self.bot.loop.create_task(self._add_attack_buttons(guild))
         
         # Send daily messages (warning, scores, prompt)
         await self._check_and_send_daily_messages(guild, now_utc, current_date_utc)
@@ -825,15 +838,57 @@ class Artfight(commands.GroupCog, name="artfight"):
         artfight_day: int,
         artfight_role_id: int | None
     ):
-        """Send the prompt embed (no ping)."""
+        """Send the prompt embed (no ping), with the Attack! button for that day."""
         try:
             artfight_role = guild.get_role(artfight_role_id) if artfight_role_id else None
             prompt = self.artfight_repo.get_prompt(guild.id, artfight_day)
             prompt_embed = build_prompt_embed(prompt, artfight_day, artfight_role)
-            await channel.send(embed=prompt_embed)
+            start_date = self.artfight_repo.get_start_date(guild.id)
+            await channel.send(embed=prompt_embed, view=build_attack_view(start_date, artfight_day))
             self.bot.logger.info(f'Sent day {artfight_day} prompt for guild {guild.id}')
         except discord.HTTPException as e:
             self.bot.logger.error(f'Failed to send prompt message: {e}')
+
+    async def _add_attack_buttons(self, guild: discord.Guild):
+        """
+        Give the prompts of the running artfight that were posted before
+        prompts had an Attack! button their button. Only the bot's own
+        prompt messages in the prompts channel, posted since the start
+        date, are edited and only their buttons change: the embed and the
+        saved data stay as they are. Messages that already have a button
+        are left alone, so running this again changes nothing.
+
+        Last docstring edit: -FoxyHunter V5.2.1
+        Last method edit: -FoxyHunter V5.2.1
+
+        :param guild: The guild
+        :return: None
+        """
+        start_date = self.artfight_repo.get_start_date(guild.id)
+        end_date = self.artfight_repo.get_end_date(guild.id)
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        channel = guild.get_channel(self.artfight_repo.get_prompts_channel(guild.id) or 0)
+        if start_date is None or end_date is None or not (start_date <= today <= end_date) or channel is None:
+            return
+
+        since = datetime.datetime.combine(start_date, datetime.time(0, 0), tzinfo=datetime.timezone.utc)
+        added = 0
+        try:
+            async for message in channel.history(limit=500, after=since):
+                if message.author.id != self.bot.user.id:
+                    continue
+                day = is_prompt_without_button(message)
+                if day is None:
+                    continue
+                try:
+                    await message.edit(view=build_attack_view(start_date, day))
+                    added += 1
+                except discord.HTTPException as e:
+                    self.bot.logger.warning(f'Could not add the Attack! button to prompt {day} in guild {guild.id}: {e}')
+        except discord.HTTPException as e:
+            self.bot.logger.warning(f'Could not read the prompts channel of guild {guild.id} to add Attack! buttons: {e}')
+        if added:
+            self.bot.logger.info(f'Added the Attack! button to {added} earlier prompt(s) in guild {guild.id}')
 
     async def _send_final_results(
         self,
@@ -1160,69 +1215,96 @@ class Artfight(commands.GroupCog, name="artfight"):
         :param prompt_day: Which prompt day this submission is for (defaults to current)
         """
         await ctx.defer(ephemeral=True)
-        
+
+        async def respond(text: str, view: View | None = None):
+            extra = {'view': view} if view is not None else {}
+            await ctx.reply(limits.content(text), ephemeral=True, **extra)
+
+        await self.start_submission(ctx.guild, ctx.author, prompt_day, respond)
+
+    async def start_submission(self, guild: discord.Guild, member: discord.Member, prompt_day: int | None,
+                               respond, run_start: datetime.date | None = None):
+        """
+        Start a member's submission: the checks, the DM and the whole DM
+        flow. Shared by /artfight submit and the Attack! button under a
+        prompt; the caller has deferred and gives a respond coroutine that
+        answers it only visible to the member.
+
+        Last docstring edit: -FoxyHunter V5.2.1
+        Last method edit: -FoxyHunter V5.2.1
+
+        :param guild: The guild
+        :param member: The submitting member
+        :param prompt_day: The prompt day (0 for unrelated art), None for the current day
+        :param respond: async (text, view=None) answering the member ephemerally
+        :param run_start: The start date of the artfight the Attack! button belongs to
+        :return: None
+        """
         # Check if artfight is configured and running
-        start_date = self.artfight_repo.get_start_date(ctx.guild.id)
-        end_date = self.artfight_repo.get_end_date(ctx.guild.id)
+        start_date = self.artfight_repo.get_start_date(guild.id)
+        end_date = self.artfight_repo.get_end_date(guild.id)
         
         if start_date is None or end_date is None:
-            await ctx.reply("Artfight is not configured for this server.", ephemeral=True)
+            await respond("Artfight is not configured for this server.")
+            return
+        if run_start is not None and run_start != start_date:
+            await respond("This prompt belongs to an earlier artfight, it can no longer be attacked.")
             return
         
         current_date_utc = datetime.datetime.now(datetime.timezone.utc).date()
         
         if not (start_date <= current_date_utc <= end_date):
-            await ctx.reply("Artfight is not currently running.", ephemeral=True)
+            await respond("Artfight is not currently running.")
             return
         
         # Calculate current artfight day (based on when prompts drop, not calendar date)
-        prompt_time = self.artfight_repo.get_next_prompt_hour(ctx.guild.id)
+        prompt_time = self.artfight_repo.get_next_prompt_hour(guild.id)
         current_day = get_current_artfight_day(start_date, prompt_time)
         
         # Validate prompt_day if provided (0 = no prompt/unrelated art)
         if prompt_day is not None:
             if prompt_day < 0 or prompt_day > current_day:
-                await ctx.reply(
-                    f"Invalid prompt day. Must be between 0 and {current_day} (current day).",
-                    ephemeral=True
-                )
+                await respond(f"Invalid prompt day. Must be between 0 and {current_day} (current day).")
                 return
         else:
             prompt_day = current_day  # Default to current day
         
         # Check if user is on a team
-        submitter_team = get_user_team(self.artfight_repo, ctx.guild.id, ctx.author.id)
+        submitter_team = get_user_team(self.artfight_repo, guild.id, member.id)
         if submitter_team is None:
-            await ctx.reply(
-                "You must be on a team to submit. Use the join button or `/artfight join` first.",
-                ephemeral=True
-            )
+            await respond("You must be on a team to submit. Use the join button or `/artfight join` first.")
             return
         
-        # Registered right after the team lookup, with no await in between: a team
-        # rename (run on this loop too) sees this flow and waits until it is over.
+        # One open submission per member: two flows would both read the same DM.
+        # Checked and registered with no await in between, so a double click
+        # cannot start two; a team rename (also on this loop) sees the flow too.
+        if any(user_id == member.id for user_id, _team in self._submitting.get(guild.id, {}).values()):
+            open_flow = self._open_flows.get((guild.id, member.id))
+            open_day = open_flow[1].data.prompt_day if open_flow else None
+            what = 'unrelated art' if prompt_day == 0 else f'Day {prompt_day}'
+            await respond(
+                "You already have a submission open in your DMs"
+                + (f" (for {'unrelated art' if open_day == 0 else f'Day {open_day}'})" if open_day is not None else "")
+                + f". Finish it there, or press **Start over** to close it (nothing of it gets posted) and submit for {what} instead.",
+                view=self._start_over_view(guild, member, prompt_day, run_start)
+            )
+            return
         flow_key = object()
-        self._submitting.setdefault(ctx.guild.id, {})[flow_key] = (ctx.author.id, submitter_team)
+        self._submitting.setdefault(guild.id, {})[flow_key] = (member.id, submitter_team)
         try:
             # Check for submissions channel
-            submissions_channel_id = self.artfight_repo.get_submissions_channel(ctx.guild.id)
+            submissions_channel_id = self.artfight_repo.get_submissions_channel(guild.id)
             if submissions_channel_id is None:
-                await ctx.reply(
-                    "Submissions channel is not configured. Please contact an admin.",
-                    ephemeral=True
-                )
+                await respond("Submissions channel is not configured. Please contact an admin.")
                 return
         
-            submissions_channel = ctx.guild.get_channel(submissions_channel_id)
+            submissions_channel = guild.get_channel(submissions_channel_id)
             if submissions_channel is None:
-                await ctx.reply(
-                    "Could not find the submissions channel. Please contact an admin.",
-                    ephemeral=True
-                )
+                await respond("Could not find the submissions channel. Please contact an admin.")
                 return
         
             # Determine submission status for display (the server's scoring rules)
-            rules = scoring.rules_for(self.artfight_repo, ctx.guild.id)
+            rules = scoring.rules_for(self.artfight_repo, guild.id)
             kind = scoring.prompt_kind(prompt_day, current_day, scoring.within_grace(rules, prompt_time))
             multiplier = scoring.prompt_multiplier(rules, kind)
             if kind == 'unrelated':
@@ -1250,38 +1332,36 @@ class Artfight(commands.GroupCog, name="artfight"):
         
             # Try to create DM
             try:
-                dm_channel = await ctx.author.create_dm()
+                dm_channel = await member.create_dm()
                 await dm_channel.send(dm_intro)
             except discord.Forbidden:
-                await ctx.reply(
-                    "I can't DM you! Please enable DMs from server members and try again.",
-                    ephemeral=True
-                )
+                await respond("I can't DM you! Please enable DMs from server members and try again.")
                 return
         
-            await ctx.reply(
-                "Check your DMs to continue with your submission!",
-                ephemeral=True
-            )
+            await respond("Check your DMs to continue with your submission!")
         
             # Create and start the submission flow (prompt_day already determined)
             flow = SubmissionFlowView(
                 artfight_repo=self.artfight_repo,
-                guild=ctx.guild,
-                submitter=ctx.author,
+                guild=guild,
+                submitter=member,
                 submitter_team=submitter_team,
                 prompt_day=prompt_day,
                 dm_channel=dm_channel,
                 submissions_channel=submissions_channel
             )
         
+            self._open_flows[(guild.id, member.id)] = (flow_key, flow)
+
             # Start the flow - will ask for collaborators first
             await flow.start()
         
             # Set up message listener for the DM flow
             def check(message: discord.Message) -> bool:
+                # a closed flow (Start over) leaves the next messages to the new one
                 return (
-                    message.author.id == ctx.author.id and 
+                    not flow.is_finished() and
+                    message.author.id == member.id and
                     message.channel.id == dm_channel.id
                 )
         
@@ -1298,7 +1378,7 @@ class Artfight(commands.GroupCog, name="artfight"):
                         await dm_channel.send(
                             "⌛ Your submission closed after "
                             f"{SubmissionFlowView.IDLE_MINUTES} minutes without an answer, nothing was posted. "
-                            "Start again with `/artfight submit` whenever you're ready."
+                            "Start again with the Attack! button under a prompt or `/artfight submit` whenever you're ready."
                         )
                         return
                     if idle >= warning_at and not flow.idle_warned:
@@ -1314,11 +1394,62 @@ class Artfight(commands.GroupCog, name="artfight"):
                         await asyncio.sleep(1)
                     
             except Exception as e:
-                self.bot.logger.error(f"Error in submit flow for user {ctx.author.id}: {e}")
+                self.bot.logger.error(f"Error in submit flow for user {member.id}: {e}")
                 flow.stop()
                 await dm_channel.send(limits.content(f"Something went wrong, nothing was posted: {e}"))
         finally:
-            self._submitting.get(ctx.guild.id, {}).pop(flow_key, None)
+            self._submitting.get(guild.id, {}).pop(flow_key, None)
+            if self._open_flows.get((guild.id, member.id), (None,))[0] is flow_key:
+                del self._open_flows[(guild.id, member.id)]
+
+    def _start_over_view(self, guild: discord.Guild, member: discord.Member, prompt_day: int | None,
+                         run_start: datetime.date | None) -> View:
+        """The Start over button: closes the member's open submission and starts the new one."""
+        view = View(timeout=300)
+        button = Button(label="Start over", style=discord.ButtonStyle.danger)
+
+        async def start_over(interaction: discord.Interaction):
+            if interaction.user.id != member.id:
+                await interaction.response.send_message("This is not your submission.", ephemeral=True)
+                return
+            await interaction.response.edit_message(content="Closing your open submission...", view=None)
+
+            async def respond(text: str, view: View | None = None):
+                extra = {'view': view} if view is not None else {}
+                await interaction.followup.send(limits.content(text), ephemeral=True, **extra)
+
+            if not await self._close_open_submission(guild.id, member.id):
+                await respond("Your other submission is still starting, try again in a moment.")
+                return
+            await self.start_submission(guild, member, prompt_day, respond, run_start)
+
+        button.callback = start_over
+        view.add_item(button)
+        return view
+
+    async def _close_open_submission(self, guild_id: int, user_id: int) -> bool:
+        """
+        Close a member's open submission flow, nothing of it is posted.
+
+        Last docstring edit: -FoxyHunter V5.2.1
+        Last method edit: -FoxyHunter V5.2.1
+
+        :param guild_id: The guild
+        :param user_id: The member
+        :return: True when it is closed (or there was none), False when it is still starting
+        """
+        submitting = self._submitting.get(guild_id, {})
+        entry = self._open_flows.pop((guild_id, user_id), None)
+        if entry is None:
+            return not any(uid == user_id for uid, _team in submitting.values())
+        flow_key, flow = entry
+        flow.stop()
+        submitting.pop(flow_key, None)
+        try:
+            await flow.dm_channel.send("🫷 This submission was closed because you started a new one, nothing of it was posted.")
+        except discord.HTTPException:
+            pass
+        return True
 
     @submit.autocomplete('prompt_day')
     async def prompt_day_autocomplete(

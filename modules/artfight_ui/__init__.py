@@ -1,3 +1,4 @@
+from .attack_button import AttackButton, build_attack_view, is_prompt_without_button
 from .daily_messages import (
     build_fancy_leaderboard_embed,
     build_final_scores_message,
@@ -40,6 +41,9 @@ from .submission import (
 )
 
 __all__ = [
+    'AttackButton',
+    'build_attack_view',
+    'is_prompt_without_button',
     'build_daily_status_embed',
     'build_fancy_leaderboard_embed',
     'build_final_scores_message',
